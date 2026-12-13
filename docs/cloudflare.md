@@ -9,12 +9,12 @@ Cloudflare 版使用 Workers、Static Assets、D1 和 Cron Triggers。管理页�
    ```sh
    npm ci
    npx cf auth login
-   npx cf d1 create --name wechat-step
+   npx cf d1 create --name wechat-step-cloudflare
    export WECHATSTEP_D1_ID='填入 D1 数据库 ID'
    npx cf d1 migrations apply "$WECHATSTEP_D1_ID"
    ```
 
-2. 创建覆盖整个 Worker 地址的 [Cloudflare Access 应用](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)，把访问策略限制到管理员。默认 Worker 名为 `wechat-step`。如需先创建 Worker 再从该 Worker 的 Access 面板开启保护，可以暂时省略下面两个 Access 变量完成首次部署，此时 Worker 会拒绝网页和 API 请求。取得 Access 应用的 Audience Tag 后设置变量并重新部署。
+2. 创建覆盖整个 Worker 地址的 [Cloudflare Access 应用](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)，把访问策略限制到管理员。默认 Worker 名为 `wechat-step-cloudflare`。如需先创建 Worker 再从该 Worker 的 Access 面板开启保护，可以暂时省略下面两个 Access 变量完成首次部署，此时 Worker 会拒绝网页和 API 请求。取得 Access 应用的 Audience Tag 后设置变量并重新部署。
 
    ```sh
    export WECHATSTEP_ACCESS_TEAM='你的团队.cloudflareaccess.com'
