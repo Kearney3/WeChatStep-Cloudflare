@@ -2,7 +2,43 @@
 
 Cloudflare 版使用 Workers、Static Assets、D1 和 Cron Triggers。管理页支持多账号、单次或批量执行、每日定时和逐步模式，时间按北京时间显示和判断。
 
-## 首次部署
+## 一键部署
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FKearney3%2FWeChatStep-Cloudflare)
+
+1. 登录 GitHub 和 Cloudflare，选择用于托管项目的 Cloudflare 账户，确认新仓库及 Worker 名称，然后点部署。保留 Cloudflare 自动填入的 `npx cf build` 和 `npx cf deploy --prebuilt`。首次构建会部署 Worker 并自动创建或绑定 D1。
+2. 在 **Workers & Pages → 你的 Worker → Bindings** 确认 `DB` 绑定指向哪个数据库，在 D1 数据库详情复制 ID。克隆按钮创建的 GitHub 仓库，在仓库根目录应用迁移。使用 Node.js 24 LTS。
+
+   ```sh
+   npm ci
+   npx cf auth login
+   export WECHATSTEP_D1_ID='填入绑定的 D1 数据库 ID'
+   npx cf d1 migrations apply "$WECHATSTEP_D1_ID"
+   ```
+
+   登录身份可访问多个 Cloudflare 账户时，先用 `npx cf auth whoami` 确认账户，再设置 `CLOUDFLARE_ACCOUNT_ID`。
+
+3. 在终端运行 `openssl rand -base64 32` 生成密钥。在 **Workers & Pages → 你的 Worker → Settings → Variables and Secrets** 新增名为 `CREDENTIAL_KEY` 的 **Secret**。保留密钥备份，恢复数据库时仍需使用同一把密钥。
+4. 在 Worker 的 **Access** 页签开启 Cloudflare Access，保护全部流量。通过 Zero Trust 的 Access 应用策略，只允许指定管理员邮箱登录。在该应用的设置中复制 **Application Audience (AUD) Tag**，并记下团队域名，例如 `your-team.cloudflareaccess.com`。
+5. 在 **Workers & Pages → 你的 Worker → Settings → Build → Build variables and secrets** 添加以下构建变量，并推送一次提交触发重新部署。首次部署后入口可能返回 403，直到 Access 应用和构建变量都配置完毕。
+
+   | 构建变量 | 填写内容 |
+   | --- | --- |
+   | `WECHATSTEP_D1_ID` | 步骤 2 的 D1 数据库 ID |
+   | `WECHATSTEP_ACCESS_TEAM` | 团队域名，只填域名，不加 `https://` |
+   | `WECHATSTEP_ACCESS_AUD` | 步骤 4 的 Application Audience Tag |
+   | `WECHATSTEP_WORKER_NAME` | 按钮部署时实际创建的 Worker 名称 |
+
+   ```sh
+   git commit --allow-empty -m "Configure Cloudflare deployment"
+   git push
+   ```
+
+6. 新构建成功后，从 Worker 的地址经 Access 登录。添加已绑定微信的 Zepp Life 账号，先点「验证登录」，保存后点账号行中的「执行」。在「最近执行」及微信运动中确认结果。
+
+部署按钮的首次构建负责创建资源。D1 迁移、运行时 Secret 和 Access 需完成上面的初始化步骤。若首次构建无法自动创建 D1，可使用下面的命令行流程手动创建并绑定。
+
+## 命令行部署
 
 1. 用 Node.js 24 LTS 安装依赖并登录 Cloudflare。创建 D1 后，从返回数据复制数据库 ID。
 
@@ -32,7 +68,7 @@ Cloudflare 版使用 Workers、Static Assets、D1 和 Cron Triggers。管理页�
 
    后续部署使用 `npm run deploy -- --no-provision`。如果要补设密钥，可在 Cloudflare 控制台给 Worker 添加名为 `CREDENTIAL_KEY` 的 Secret。密钥变化后，已存账号需要重新保存密码。
 
-4. 从 Access 登录后打开管理页，添加一个已绑定微信的测试账号。点击「立即刷」后在「最近执行记录」查看处理结果，并在 Zepp Life 和微信运动分别确认同步。
+4. 从 Access 登录后打开管理页，添加一个已绑定微信的测试账号。点击「执行」后在「最近执行记录」查看处理结果，并在 Zepp Life 和微信运动分别确认同步。
 
 ## 导入旧版数据
 
