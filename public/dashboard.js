@@ -18,6 +18,7 @@ let accountRows;
 let historyRows;
 let toastTimer;
 let verificationVersion = 0;
+let originalUser;
 
 async function api(path, body) {
   const response = await fetch(path, {
@@ -63,7 +64,7 @@ function openAccount(account) {
   accountForm.reset();
   $("dialog-title").textContent = account ? "编辑账号" : "添加账号";
   $("user").value = account?.user ?? "";
-  $("user").readOnly = Boolean(account);
+  originalUser = account?.user;
   $("password").placeholder = account ? "留空保留原密码" : "";
   $("password").required = !account;
   $("min").value = account?.min ?? 18000;
@@ -73,7 +74,7 @@ function openAccount(account) {
   $("form-error").hidden = true;
   showModeHelp();
   dialog.showModal();
-  if (account) $("password").focus();
+  if (account) $("user").select();
 }
 
 function drawAccounts(accounts) {
@@ -174,7 +175,7 @@ $("password").addEventListener("input", clearVerification);
 verifyButton.addEventListener("click", async () => {
   if (!$("user").reportValidity() || !$("password").reportValidity()) return;
   const version = ++verificationVersion;
-  const credentials = { user: $("user").value.trim(), pwd: $("password").value };
+  const credentials = { user: $("user").value.trim(), pwd: $("password").value, original_user: originalUser };
   verifyButton.disabled = true;
   verification.dataset.state = "pending";
   verification.textContent = "正在验证 Zepp Life 登录…";
@@ -214,6 +215,7 @@ accountForm.addEventListener("submit", event => {
   message.hidden = true;
   mutate(event.submitter, () => api("/api/account", {
     user: $("user").value.trim(),
+    original_user: originalUser,
     pwd: $("password").value,
     min: $("min").valueAsNumber,
     max: $("max").valueAsNumber,

@@ -51,7 +51,7 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
             const plaintext = Buffer.concat([cipher.update(Buffer.from(await request.arrayBuffer())), cipher.final()])
               .toString("utf8");
             const params = new URLSearchParams(plaintext);
-            assert.ok(["sample@example.test", "second@example.test"].includes(params.get("emailOrPhone")));
+            assert.ok(["sample@example.test", "second@example.test", "renamed@example.test"].includes(params.get("emailOrPhone")));
             if (params.get("password") === "wrong-password") {
               calls.push("zepp");
               return new Response(null, { status: 401 });
@@ -213,4 +213,33 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   assert.equal(calls.filter(call => call === "submit").length, 4);
   const latestJobs = await db.prepare("SELECT status FROM jobs ORDER BY id DESC LIMIT 2").all();
   assert.deepEqual(latestJobs.results, [{ status: "success" }, { status: "success" }]);
+
+  const renamed = { ...account, original_user: account.user, user: "renamed@example.test", pwd: "", schedule: otherTime };
+  await post("/api/account/toggle", { user: account.user });
+  await post("/api/account/run", { user: account.user });
+  const pending = await db.prepare("SELECT id FROM jobs WHERE account_user = ? AND status = 'pending'")
+    .bind(account.user).first();
+  assert.ok(pending);
+  await db.prepare("UPDATE jobs SET status = 'running' WHERE id = ?").bind(pending.id).run();
+  await post("/api/account", renamed, 409);
+  await db.prepare("UPDATE jobs SET status = 'pending' WHERE id = ?").bind(pending.id).run();
+  await post("/api/account", { ...renamed, user: second.user }, 409);
+  await post("/api/account/verify", { user: renamed.user, original_user: account.user });
+  assert.equal((await getState()).accounts.some(value => value.user === renamed.user), false);
+
+  await post("/api/account", renamed);
+  const renamedState = await getState();
+  assert.equal(renamedState.accounts.some(value => value.user === account.user), false);
+  assert.deepEqual(renamedState.accounts.find(value => value.user === renamed.user), {
+    user: renamed.user, min: account.min, max: account.max, mode: "immediate", schedule: otherTime,
+    custom_schedule: otherTime, last_run_date: "", enabled: false,
+  });
+  const moved = await db.prepare("SELECT status, account_user FROM jobs WHERE id = ?").bind(pending.id).first();
+  assert.deepEqual(moved, { status: "cancelled", account_user: renamed.user });
+  assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM jobs WHERE account_user = ? AND status = 'success'")
+    .bind(renamed.user).first()).count, 1);
+  await post("/api/account/verify", { user: renamed.user });
+  await cron();
+  assert.equal(calls.filter(call => call === "submit").length, 4);
+  await post("/api/account", { ...account, original_user: account.user }, 404);
 });

@@ -63,23 +63,79 @@ function accountInput(body: Record<string, unknown>) {
 
 const accountColumns = "(user, credential, device_id, min_steps, max_steps, mode, schedule, enabled)";
 
+function savedAccount(db: D1Database, user: string) {
+  return db.prepare("SELECT credential, device_id FROM accounts WHERE user = ?")
+    .bind(user).first<{ credential: string; device_id: string }>();
+}
+
+async function renameAccount(env: Env, originalUser: string, account: NonNullable<ReturnType<typeof accountInput>>) {
+  const source = await savedAccount(env.DB, originalUser);
+  if (!source) return error("原账号不存在，请刷新列表", 404);
+  const { user, pwd, min, max, mode, schedule, enabled } = account;
+  const key = await credentialKey(env.CREDENTIAL_KEY);
+  let password = pwd;
+  if (!password) {
+    try {
+      password = await decryptPassword(key, originalUser, source.credential);
+    } catch {
+      return error("无法读取已保存的密码，请填写密码后再保存", 409);
+    }
+  }
+  const credential = await encryptPassword(key, user, password);
+  const deviceId = crypto.randomUUID();
+
+  // Gate follow-up writes on the device ID of the row created by this transaction.
+  const [inserted] = await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO accounts (user, credential, device_id, min_steps, max_steps, mode, schedule, enabled, last_run_date, last_slot)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, enabled), last_run_date, last_slot
+      FROM accounts AS source
+      WHERE user = ?9 AND credential = ?10 AND device_id = ?11
+        AND NOT EXISTS (SELECT 1 FROM jobs WHERE account_user = source.user AND status = 'running')
+      ON CONFLICT(user) DO NOTHING
+    `).bind(user, credential, deviceId, min, max, mode, schedule, enabled == null ? null : Number(enabled),
+      originalUser, source.credential, source.device_id),
+    env.DB.prepare(`
+      UPDATE jobs SET account_user = ?1,
+        message = CASE WHEN status = 'pending' THEN '账号名称已更改，原任务已取消' ELSE message END,
+        finished_at = CASE WHEN status = 'pending' THEN ?2 ELSE finished_at END,
+        status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END
+      WHERE account_user = ?3 AND EXISTS (SELECT 1 FROM accounts WHERE user = ?1 AND device_id = ?4)
+    `).bind(user, Date.now(), originalUser, deviceId),
+    env.DB.prepare(`
+      DELETE FROM accounts WHERE user = ?1
+        AND EXISTS (SELECT 1 FROM accounts WHERE user = ?2 AND device_id = ?3)
+    `).bind(originalUser, user, deviceId),
+  ]);
+
+  if (inserted.meta.changes) return json({ ok: true, msg: "账号已更新" });
+  if (await savedAccount(env.DB, user)) return error("该账号已存在，请使用其他账号", 409);
+  return error("原账号正在执行或已被更新，请稍后重试或刷新列表", 409);
+}
+
 async function saveAccount(env: Env, body: Record<string, unknown>) {
   const account = accountInput(body);
   if (!account) return error("请检查账号、步数和定时设置", 400);
+  const originalUser = body.original_user;
+  if (originalUser !== undefined && !validUser(originalUser)) return error("原账号格式无效", 400);
+  if (typeof originalUser === "string" && originalUser !== account.user) return renameAccount(env, originalUser, account);
   const { user, pwd, min, max, mode, schedule, enabled } = account;
   const credential = pwd ? await encryptPassword(await credentialKey(env.CREDENTIAL_KEY), user, pwd) : "";
   const result = await env.DB.prepare(`
     INSERT INTO accounts ${accountColumns}
     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, 1)
-    WHERE ?2 <> '' OR EXISTS (SELECT 1 FROM accounts WHERE user = ?1)
+    WHERE (?2 <> '' AND ?9 IS NULL) OR EXISTS (SELECT 1 FROM accounts WHERE user = ?1)
     ON CONFLICT(user) DO UPDATE SET
       credential = COALESCE(NULLIF(excluded.credential, ''), accounts.credential),
       min_steps = excluded.min_steps, max_steps = excluded.max_steps, mode = excluded.mode,
       schedule = excluded.schedule, enabled = COALESCE(?8, accounts.enabled)
-  `).bind(user, credential, crypto.randomUUID(), min, max, mode, schedule, enabled == null ? null : Number(enabled)).run();
+  `).bind(user, credential, crypto.randomUUID(), min, max, mode, schedule,
+    enabled == null ? null : Number(enabled), originalUser ?? null).run();
   return result.meta.changes
     ? json({ ok: true, msg: "账号已保存" })
-    : error("新账号需要填写密码", 400);
+    : originalUser === undefined
+      ? error("新账号需要填写密码", 400)
+      : error("原账号不存在，请刷新列表", 404);
 }
 
 async function verifyAccount(env: Env, body: Record<string, unknown>) {
@@ -89,19 +145,24 @@ async function verifyAccount(env: Env, body: Record<string, unknown>) {
     return error("请检查 Zepp Life 账号和密码格式", 400);
   }
 
-  const saved = await env.DB.prepare("SELECT credential, device_id FROM accounts WHERE user = ?")
-    .bind(user).first<{ credential: string; device_id: string }>();
+  const originalUser = body.original_user ?? user;
+  if (!validUser(originalUser)) return error("原账号格式无效", 400);
+  if (originalUser !== user && await savedAccount(env.DB, user)) {
+    return error("该账号已存在，请使用其他账号", 409);
+  }
+  const saved = await savedAccount(env.DB, originalUser);
   let password = providedPassword;
   if (!password) {
     if (!saved) return error("新账号需要填写密码才能验证", 400);
     try {
-      password = await decryptPassword(await credentialKey(env.CREDENTIAL_KEY), user, saved.credential);
+      password = await decryptPassword(await credentialKey(env.CREDENTIAL_KEY), originalUser, saved.credential);
     } catch {
       return error("无法读取已保存的密码，请输入密码后重新验证", 409);
     }
   }
 
-  const auth = await authenticateZepp(user, password, saved?.device_id ?? crypto.randomUUID());
+  const deviceId = originalUser === user ? saved?.device_id : undefined;
+  const auth = await authenticateZepp(user, password, deviceId ?? crypto.randomUUID());
   return auth.ok ? json({ ok: true, msg: "Zepp Life 登录验证通过" }) : error(auth.msg, auth.status);
 }
 
