@@ -48,6 +48,8 @@ function makeReport(date: string, steps: number): string {
   return template.replaceAll(templateDate, date).replaceAll(templateSteps, String(steps));
 }
 
+class LoginRateLimited extends Error {}
+
 async function requestAccessCode(user: string, password: string): Promise<string | null> {
   const body = await loginPayload(user, password);
   const headers = {
@@ -66,7 +68,9 @@ async function requestAccessCode(user: string, password: string): Promise<string
     const location = response.headers.get("Location") ?? "";
     await response.body?.cancel();
     if (response.status === 303) return location.match(/(?<=[?&]access=)[^&]+/)?.[0] ?? null;
-    if (response.status !== 429 || attempt === 1) return null;
+    if (response.status >= 500) throw new Error("Zepp login unavailable");
+    if (response.status !== 429) return null;
+    if (attempt === 1) throw new LoginRateLimited();
     await new Promise(resolve => setTimeout(resolve, 2_000));
   }
   return null;
@@ -121,33 +125,46 @@ async function appToken(loginToken: string) {
   return token_info?.app_token;
 }
 
-export async function submitSteps(
-  user: string, password: string, deviceId: string, min: number, max: number,
-): Promise<Submission> {
-  const step = Math.floor(Math.random() * (max - min + 1)) + min;
+type Authentication =
+  | { ok: true; token: string; userId: string | number }
+  | { ok: false; status: 422 | 429 | 502; msg: string };
+
+export async function authenticateZepp(user: string, password: string, deviceId: string): Promise<Authentication> {
   let session: Awaited<ReturnType<typeof login>>;
   try {
     session = await login(user, password, deviceId);
-  } catch {
-    return { ok: false, msg: "Zepp 登录接口请求失败" };
+  } catch (error) {
+    if (error instanceof LoginRateLimited) {
+      return { ok: false, status: 429, msg: "Zepp 登录请求过于频繁，请稍后重试" };
+    }
+    return { ok: false, status: 502, msg: "Zepp 登录接口暂不可用，请稍后重试" };
   }
-  if (!session) return { ok: false, msg: "Zepp 登录失败，请检查账号及密码或稍后重试" };
+  if (!session) return { ok: false, status: 422, msg: "Zepp 登录未成功，请检查账号、密码及账号状态" };
 
   let token: string | undefined;
   try {
     token = await appToken(session.loginToken);
   } catch {
-    return { ok: false, msg: "获取 Zepp app_token 失败" };
+    return { ok: false, status: 502, msg: "Zepp 登录成功，但获取应用令牌失败" };
   }
-  if (!token) return { ok: false, msg: "Zepp 未返回 app_token" };
+  if (!token) return { ok: false, status: 502, msg: "Zepp 登录成功，但未返回应用令牌" };
+  return { ok: true, token, userId: session.userId };
+}
+
+export async function submitSteps(
+  user: string, password: string, deviceId: string, min: number, max: number,
+): Promise<Submission> {
+  const step = Math.floor(Math.random() * (max - min + 1)) + min;
+  const auth = await authenticateZepp(user, password, deviceId);
+  if (!auth.ok) return { ok: false, msg: auth.msg };
 
   const now = Date.now();
   const report = makeReport(beijingTime(now).date, step);
-  const body = `userid=${encodeURIComponent(session.userId)}&last_sync_data_time=1597306380&device_type=0&last_deviceid=DA932FFFFE8816E7&data_json=${report}`;
+  const body = `userid=${encodeURIComponent(auth.userId)}&last_sync_data_time=1597306380&device_type=0&last_deviceid=DA932FFFFE8816E7&data_json=${report}`;
   try {
     const response = await upstream(`https://api-mifit-cn.huami.com/v1/data/band_data.json?&t=${now}`, {
       method: "POST", body,
-      headers: { apptoken: token, "content-type": "application/x-www-form-urlencoded" },
+      headers: { apptoken: auth.token, "content-type": "application/x-www-form-urlencoded" },
     });
     if (response.status >= 400 && response.status < 500) {
       await response.body?.cancel();

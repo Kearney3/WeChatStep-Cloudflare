@@ -94,8 +94,12 @@ dialog::backdrop { background: #092a26a1; }
 .dialog-body { padding: 1rem 1.15rem; }
 .dialog-body label { margin-bottom: .35rem; }
 .dialog-body > input { margin-bottom: .8rem; }
-.dialog-footer { justify-content: end; border-top: 1px solid var(--line); }
+.dialog-footer { flex-wrap: wrap; justify-content: end; border-top: 1px solid var(--line); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+#verify-account { margin-inline-end: auto; }
+.verification:not(:empty) { margin-top: .75rem; padding: .65rem; background: #e7effc; color: #294e83; border-radius: 7px; font-size: .82rem; }
+.verification[data-state="success"] { background: #e2f2ea; color: #155942; }
+.verification[data-state="failed"] { background: #fbe9e9; color: #912b2b; }
 .icon-button { background: transparent; color: var(--ink); font-size: 1.3rem; padding: .15rem .55rem; }
 .toast { position: fixed; z-index: 1; inset: auto 1rem 1rem auto; max-width: min(400px, calc(100% - 2rem)); padding: .8rem 1rem; border-radius: 8px; color: #fff; background: var(--top); box-shadow: 0 6px 24px #132e2930; }
 @media (max-width: 850px) {

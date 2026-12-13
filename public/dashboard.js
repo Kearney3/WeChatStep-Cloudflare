@@ -9,12 +9,15 @@ const statusLabels = {
 const formatNumber = new Intl.NumberFormat("zh-CN");
 const dialog = $("account-dialog");
 const accountForm = $("account-form");
+const verifyButton = $("verify-account");
+const verification = $("verification");
 
 let state;
 let refreshPending;
 let accountRows;
 let historyRows;
 let toastTimer;
+let verificationVersion = 0;
 
 async function api(path, body) {
   const response = await fetch(path, {
@@ -48,7 +51,15 @@ function showModeHelp() {
     : "单独时间留空时使用默认时间。";
 }
 
+function clearVerification() {
+  verificationVersion++;
+  verification.textContent = "";
+  delete verification.dataset.state;
+  verifyButton.disabled = false;
+}
+
 function openAccount(account) {
+  clearVerification();
   accountForm.reset();
   $("dialog-title").textContent = account ? "编辑账号" : "添加账号";
   $("user").value = account?.user ?? "";
@@ -83,6 +94,7 @@ function drawAccounts(accounts) {
       <div class="account-meta"><span>${mode}</span><span>${steps} 步</span></div>
       <div class="account-actions">
         <button type="button" class="text-button" data-action="run">执行</button>
+        <button type="button" class="text-button" data-action="verify">验证登录</button>
         <button type="button" class="text-button" data-action="edit">编辑</button>
         <button type="button" class="text-button" data-action="toggle">${account.enabled ? "停用" : "启用"}</button>
         <button type="button" class="text-button danger" data-action="delete">删除</button>
@@ -153,7 +165,32 @@ async function mutate(control, run, onSuccess, onError = notify) {
 $("add-account").addEventListener("click", () => openAccount());
 $("cancel").addEventListener("click", () => dialog.close());
 $("dismiss").addEventListener("click", () => dialog.close());
-dialog.addEventListener("close", () => { $("password").value = ""; });
+dialog.addEventListener("close", () => {
+  $("password").value = "";
+  clearVerification();
+});
+$("user").addEventListener("input", clearVerification);
+$("password").addEventListener("input", clearVerification);
+verifyButton.addEventListener("click", async () => {
+  if (!$("user").reportValidity() || !$("password").reportValidity()) return;
+  const version = ++verificationVersion;
+  const credentials = { user: $("user").value.trim(), pwd: $("password").value };
+  verifyButton.disabled = true;
+  verification.dataset.state = "pending";
+  verification.textContent = "正在验证 Zepp Life 登录…";
+  try {
+    const result = await api("/api/account/verify", credentials);
+    if (version !== verificationVersion) return;
+    verification.dataset.state = "success";
+    verification.textContent = result.msg;
+  } catch (error) {
+    if (version !== verificationVersion) return;
+    verification.dataset.state = "failed";
+    verification.textContent = error.message;
+  } finally {
+    if (version === verificationVersion) verifyButton.disabled = false;
+  }
+});
 $("mode").addEventListener("change", showModeHelp);
 $("refresh").addEventListener("click", event => {
   event.preventDefault();
@@ -166,6 +203,7 @@ $("account-list").addEventListener("click", event => {
   if (!account) return;
   const action = button.dataset.action;
   if (action === "edit") return openAccount(account);
+  if (action === "verify") notify("正在验证 Zepp Life 登录…");
   if (action === "delete" && !confirm(`删除 ${account.user}？`)) return;
   mutate(button, () => api(`/api/account/${action}`, { user: account.user }));
 });

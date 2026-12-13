@@ -97,8 +97,13 @@
         </div>
         <p class="help" id="mode-help"></p>
         <p class="form-error" id="form-error" role="alert" hidden></p>
+        <p class="verification" id="verification" role="status"></p>
       </div>
-      <footer class="dialog-footer"><button class="button secondary" type="button" id="cancel">取消</button><button class="button primary" type="submit">保存账号</button></footer>
+      <footer class="dialog-footer">
+        <button class="button secondary" type="button" id="verify-account">验证登录</button>
+        <button class="button secondary" type="button" id="cancel">取消</button>
+        <button class="button primary" type="submit">保存账号</button>
+      </footer>
     </form>
   </dialog>
   <div class="toast" id="toast" role="status" hidden></div>

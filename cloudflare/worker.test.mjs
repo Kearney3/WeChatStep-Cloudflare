@@ -22,6 +22,7 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   const calls = [];
   let mockError;
   let uncertain = false;
+  let tokenUnavailable = false;
 
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: "wechat-step",
@@ -51,6 +52,10 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
               .toString("utf8");
             const params = new URLSearchParams(plaintext);
             assert.ok(["sample@example.test", "second@example.test"].includes(params.get("emailOrPhone")));
+            if (params.get("password") === "wrong-password") {
+              calls.push("zepp");
+              return new Response(null, { status: 401 });
+            }
             assert.equal(params.get("password"), "demo*~&密码");
             assert.match(plaintext, /password=demo%2A~%26/);
             calls.push("zepp");
@@ -69,7 +74,7 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
           case "account-cn.huami.com":
             assert.equal(url.searchParams.get("login_token"), "fake-login");
             calls.push("token");
-            return Response.json({ token_info: { app_token: "sample-app" } });
+            return tokenUnavailable ? Response.json({}) : Response.json({ token_info: { app_token: "sample-app" } });
           case "api-mifit-cn.huami.com": {
             assert.equal(request.headers.get("apptoken"), "sample-app");
             const form = new URLSearchParams(await request.text());
@@ -123,6 +128,26 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
 
   const account = { user: "sample@example.test", pwd: "demo*~&密码", min: 12345, max: 12345 };
   assert.equal((await api("/api/account", account, { Origin: "https://invalid.test" })).status, 403);
+  const verify = "/api/account/verify";
+  assert.equal((await api(verify, account, { "Cf-Access-Jwt-Assertion": badToken })).status, 403);
+  assert.equal((await api(verify, account, { Origin: "https://invalid.test" })).status, 403);
+  await post(verify, { user: account.user }, 400);
+  assert.equal(calls.length, 0);
+
+  assert.deepEqual(await post(verify, account), { ok: true, msg: "Zepp Life 登录验证通过" });
+  assert.deepEqual(calls.splice(0), ["zepp", "login", "token"]);
+  assert.equal((await getState()).accounts.length, 0);
+  assert.equal((await getState()).results.length, 0);
+
+  const incorrect = await post(verify, { user: account.user, pwd: "wrong-password" }, 422);
+  assert.match(incorrect.msg, /登录未成功/);
+  assert.deepEqual(calls.splice(0), ["zepp"]);
+
+  tokenUnavailable = true;
+  assert.match((await post(verify, account, 502)).msg, /未返回应用令牌/);
+  assert.deepEqual(calls.splice(0), ["zepp", "login", "token"]);
+  tokenUnavailable = false;
+
   await post("/api/account", { ...account, pwd: "" }, 400);
   await post("/api/account", account);
   const stored = await db.prepare("SELECT credential, device_id FROM accounts").first();
@@ -131,6 +156,12 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   await post("/api/account", { ...account, pwd: "" });
   assert.deepEqual(await db.prepare("SELECT credential, device_id FROM accounts").first(), stored);
   assert.ok(!JSON.stringify(await getState()).includes(stored.credential));
+  assert.equal((await post(verify, { user: account.user })).ok, true);
+  assert.deepEqual(calls.splice(0), ["zepp", "login", "token"]);
+  assert.equal((await post(verify, { user: account.user, pwd: "wrong-password" }, 422)).ok, false);
+  assert.deepEqual(calls.splice(0), ["zepp"]);
+  assert.deepEqual(await db.prepare("SELECT credential, device_id FROM accounts").first(), stored);
+  assert.equal((await getState()).results.length, 0);
 
   const other = { ...account, user: "disabled@example.test", mode: "gradual", enabled: false };
   const imported = await post("/api/import", {

@@ -1,7 +1,8 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { credentialKey, encryptPassword } from "./credentials";
+import { credentialKey, decryptPassword, encryptPassword } from "./credentials";
 import { enqueueManual, runScheduled } from "./jobs";
 import { beijingTime, defaultSchedule, gradualHours, maskUser, validSchedule, validUser } from "./model";
+import { authenticateZepp } from "./zepp";
 
 interface Env {
   DB: D1Database;
@@ -79,6 +80,29 @@ async function saveAccount(env: Env, body: Record<string, unknown>) {
   return result.meta.changes
     ? json({ ok: true, msg: "账号已保存" })
     : error("新账号需要填写密码", 400);
+}
+
+async function verifyAccount(env: Env, body: Record<string, unknown>) {
+  const user = typeof body.user === "string" ? body.user.trim() : "";
+  const providedPassword = body.pwd ?? "";
+  if (!validUser(user) || typeof providedPassword !== "string" || providedPassword.length > 1024) {
+    return error("请检查 Zepp Life 账号和密码格式", 400);
+  }
+
+  const saved = await env.DB.prepare("SELECT credential, device_id FROM accounts WHERE user = ?")
+    .bind(user).first<{ credential: string; device_id: string }>();
+  let password = providedPassword;
+  if (!password) {
+    if (!saved) return error("新账号需要填写密码才能验证", 400);
+    try {
+      password = await decryptPassword(await credentialKey(env.CREDENTIAL_KEY), user, saved.credential);
+    } catch {
+      return error("无法读取已保存的密码，请输入密码后重新验证", 409);
+    }
+  }
+
+  const auth = await authenticateZepp(user, password, saved?.device_id ?? crypto.randomUUID());
+  return auth.ok ? json({ ok: true, msg: "Zepp Life 登录验证通过" }) : error(auth.msg, auth.status);
 }
 
 async function importAccounts(env: Env, body: Record<string, unknown>) {
@@ -169,6 +193,8 @@ async function routeApi(request: Request, env: Env, url: URL): Promise<Response>
   switch (url.pathname) {
     case "/api/account":
       return saveAccount(env, body);
+    case "/api/account/verify":
+      return verifyAccount(env, body);
     case "/api/import":
       return importAccounts(env, body);
     case "/api/settings":
