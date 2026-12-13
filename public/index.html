@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102e2a">
+  <title>WeChatStep · 微信运动管理</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/dashboard.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="shell top-inner">
+      <div class="identity"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span> WeChatStep</div>
+      <a class="refresh" id="refresh" href="#accounts">刷新</a>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="title">
+      <div>
+        <h1 id="title">微信运动管理</h1>
+        <p>管理 Zepp Life 账号、同步计划和执行结果。</p>
+      </div>
+      <button class="button primary" type="button" id="add-account"><span aria-hidden="true">＋</span> 添加账号</button>
+    </section>
+    <p id="service-error" class="notice" role="alert" hidden></p>
+    <dl class="overview" aria-label="账号与调度概览">
+      <div><dt>账号总数</dt><dd id="total-count">—</dd></div>
+      <div><dt>已启用</dt><dd id="enabled-count">—</dd></div>
+      <div><dt>默认执行时间 <span>北京时间</span></dt><dd id="schedule-summary">—</dd></div>
+    </dl>
+
+    <div class="workspace">
+      <section class="panel accounts" id="accounts" aria-labelledby="accounts-title">
+        <header class="panel-head">
+          <h2 id="accounts-title">账号列表</h2>
+          <button class="button secondary" id="run-all" type="button" disabled>全部执行</button>
+        </header>
+        <div id="account-list" aria-busy="true"><p class="empty">正在加载账号…</p></div>
+      </section>
+
+      <aside class="panel settings" aria-labelledby="settings-title">
+        <header class="panel-head"><h2 id="settings-title">调度设置</h2></header>
+        <div class="settings-body">
+          <form id="schedule-form">
+            <label for="default-schedule">默认时间</label>
+            <p class="help">使用北京时间，适用于未设单独时间的账号。</p>
+            <div class="input-action">
+              <input id="default-schedule" type="time" required>
+              <button class="button secondary" type="submit">保存</button>
+            </div>
+          </form>
+          <details>
+            <summary>导入旧版账号</summary>
+            <form class="import-form" id="import-form">
+              <label for="import-file">选择 accounts.json</label>
+              <p class="help">每次最多 25 个账号，同名账号会跳过。</p>
+              <input id="import-file" type="file" accept=".json,application/json" required>
+              <button class="button secondary" type="submit">导入账号</button>
+            </form>
+          </details>
+        </div>
+      </aside>
+
+      <section class="panel history" aria-labelledby="history-title">
+        <header class="panel-head">
+          <h2 id="history-title">最近执行</h2>
+          <span class="muted">北京时间</span>
+        </header>
+        <ol class="history-list" id="history-list" aria-busy="true"><li class="empty">正在加载记录…</li></ol>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="account-dialog" aria-labelledby="dialog-title">
+    <form id="account-form">
+      <header class="dialog-head">
+        <h2 id="dialog-title">添加账号</h2>
+        <button class="button icon-button" type="button" id="dismiss" aria-label="关闭">×</button>
+      </header>
+      <div class="dialog-body">
+        <label for="user">Zepp Life 邮箱或手机号</label>
+        <input id="user" type="text" autocomplete="username" maxlength="254" required autofocus>
+        <label for="password">密码</label>
+        <input id="password" type="password" autocomplete="new-password" maxlength="1024">
+        <div class="form-grid">
+          <div><label for="min">最少步数</label><input id="min" type="number" min="1" max="100000" value="18000" required></div>
+          <div><label for="max">最多步数</label><input id="max" type="number" min="1" max="100000" value="25000" required></div>
+          <div>
+            <label for="mode">执行模式</label>
+            <select id="mode">
+              <option value="immediate">定时一次</option>
+              <option value="gradual">全天逐步</option>
+            </select>
+          </div>
+          <div id="account-time"><label for="schedule">单独时间</label><input id="schedule" type="time"></div>
+        </div>
+        <p class="help" id="mode-help"></p>
+        <p class="form-error" id="form-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><button class="button secondary" type="button" id="cancel">取消</button><button class="button primary" type="submit">保存账号</button></footer>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

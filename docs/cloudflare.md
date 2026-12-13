@@ -1,0 +1,49 @@
+# 在 Cloudflare 上部署 WeChatStep
+
+Cloudflare 版使用 Workers、Static Assets、D1 和 Cron Triggers。管理页支持多账号、单次或批量执行、每日定时和逐步模式，时间按北京时间显示和判断。
+
+## 首次部署
+
+1. 用 Node.js 24 LTS 安装依赖并登录 Cloudflare。创建 D1 后，从返回数据复制数据库 ID。
+
+   ```sh
+   npm ci
+   npx cf auth login
+   npx cf d1 create --name wechat-step
+   export WECHATSTEP_D1_ID='填入 D1 数据库 ID'
+   npx cf d1 migrations apply "$WECHATSTEP_D1_ID"
+   ```
+
+2. 创建覆盖整个 Worker 地址的 [Cloudflare Access 应用](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)，把访问策略限制到管理员。默认 Worker 名为 `wechat-step`。如需先创建 Worker 再从该 Worker 的 Access 面板开启保护，可以暂时省略下面两个 Access 变量完成首次部署，此时 Worker 会拒绝网页和 API 请求。取得 Access 应用的 Audience Tag 后设置变量并重新部署。
+
+   ```sh
+   export WECHATSTEP_ACCESS_TEAM='你的团队.cloudflareaccess.com'
+   export WECHATSTEP_ACCESS_AUD='填入 Access Application Audience Tag'
+   ```
+
+   `WECHATSTEP_ACCESS_TEAM` 只填团队域名。使用自定义 Worker 名时，另设 `WECHATSTEP_WORKER_NAME`，并在 Access 和 Workers Builds 中使用同一个名字。启用自定义域名后，也应确保 Access 覆盖整个域名。
+
+3. 生成 32 字节加密密钥，随第一次部署写入 Worker Secret。保管同一份密钥，恢复 D1 后也需要用它解密。下面的命令会拒绝覆盖已有密钥文件。
+
+   ```sh
+   (set -C; umask 077; printf 'CREDENTIAL_KEY=%s\n' "$(openssl rand -base64 32)" > .env.worker-secrets)
+   npm run deploy -- --no-provision --secrets-file .env.worker-secrets
+   ```
+
+   后续部署使用 `npm run deploy -- --no-provision`。如果要补设密钥，可在 Cloudflare 控制台给 Worker 添加名为 `CREDENTIAL_KEY` 的 Secret。密钥变化后，已存账号需要重新保存密码。
+
+4. 从 Access 登录后打开管理页，添加一个已绑定微信的测试账号。点击「立即刷」后在「最近执行记录」查看处理结果，并在 Zepp Life 和微信运动分别确认同步。
+
+## 导入旧版数据
+
+在管理页的「调度设置」选取旧版 `data/accounts.json`。每次最多 25 个账号，同名账号跳过。文件包含旧版明文密码，请从本机经过 Access 保护的 HTTPS 页面上传。导入会保留账号启停状态、默认时间和旧版保存的运行日期或时段。切换时先停掉旧版的调度，避免两个实例在同一时间提交。
+
+## GitHub 自动部署
+
+把 fork 接到 [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)。构建根目录用仓库根目录，部署命令用 `npm run deploy -- --no-provision`。在构建变量中配置 `WECHATSTEP_D1_ID`、`WECHATSTEP_ACCESS_TEAM`、`WECHATSTEP_ACCESS_AUD`，自定义名称时同时设置 `WECHATSTEP_WORKER_NAME`。D1 迁移在首次部署前从 CLI 应用，`CREDENTIAL_KEY` 配置在 Worker 的运行时 Secret 中。
+
+## 执行与验证
+
+- 一个每分钟触发的 Cron 处理到期任务和手动队列。每次最多执行三个不同账号，其余顺延。近期记录每 30 秒刷新。
+- 标记为「结果未知」的任务可能已被上游接收。系统保留记录，请在再次手动提交前查看 Zepp Life。完成的记录保留 30 天。
+- `npm run check` 做静态类型检查。 `npm test` 构建 Worker 后，用本地 Workers 运行时、D1 和模拟的 Access、Zepp 接口测试主流程。 `npm run deploy -- --dry-run` 校验部署打包。

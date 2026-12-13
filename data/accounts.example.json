@@ -1,0 +1,16 @@
+{
+  "accounts": [
+    {
+      "user": "yourmail@example.com",
+      "pwd": "your-zepp-life-password",
+      "min": 12000,
+      "max": 18000,
+      "mode": "gradual",
+      "schedule": "22:30",
+      "enabled": true
+    }
+  ],
+  "settings": {
+    "default_schedule": "22:30"
+  }
+}

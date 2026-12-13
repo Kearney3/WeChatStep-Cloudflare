@@ -1,0 +1,9 @@
+data/accounts.json
+build/
+dist/
+.DS_Store
+
+node_modules/
+.cloudflare/
+.env*
+.dev.vars*

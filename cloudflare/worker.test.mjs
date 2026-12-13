@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { createDecipheriv, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { convertV4MiniflareOptions, Miniflare, Response } from "miniflare";
+
+const production = ".cloudflare/output/v1/workers/default";
+const origin = "http://localhost";
+const team = "mock.cloudflareaccess.com";
+const audience = "mock-wechatstep-access";
+
+test("built Worker protects the UI, persists accounts, and processes manual and scheduled jobs", async t => {
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const jwk = { ...await exportJWK(publicKey), kid: "test", alg: "RS256" };
+  const token = await new SignJWT({})
+    .setProtectedHeader({ alg: "RS256", kid: "test" })
+    .setIssuer(`https://${team}`).setAudience(audience).setExpirationTime("5m").sign(privateKey);
+  const badToken = await new SignJWT({})
+    .setProtectedHeader({ alg: "RS256", kid: "test" })
+    .setIssuer(`https://${team}`).setAudience("wrong-aud").setExpirationTime("5m").sign(privateKey);
+  const calls = [];
+  let mockError;
+  let uncertain = false;
+
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    name: "wechat-step",
+    modules: true,
+    scriptPath: `${production}/bundle/index.js`,
+    compatibilityDate: "2026-12-10",
+    modulesRoot: `${production}/bundle`,
+    d1Databases: ["DB"],
+    assets: { directory: `${production}/assets`, binding: "ASSETS", run_worker_first: true, routerConfig: { has_user_worker: true } },
+    cronTriggers: ["* * * * *"],
+    bindings: {
+      ACCESS_TEAM: team,
+      ACCESS_AUD: audience,
+      CREDENTIAL_KEY: randomBytes(32).toString("base64"),
+    },
+    outboundService: async request => {
+      const url = new URL(request.url);
+      try {
+        switch (url.hostname) {
+          case team:
+            assert.equal(url.pathname, "/cdn-cgi/access/certs");
+            return Response.json({ keys: [jwk] });
+          case "api-user.zepp.com": {
+            assert.equal(request.method, "POST");
+            const cipher = createDecipheriv("aes-128-cbc", "xeNtBVqzDc6tuNTh", "MAAAYAAAAAAAAABg");
+            const plaintext = Buffer.concat([cipher.update(Buffer.from(await request.arrayBuffer())), cipher.final()])
+              .toString("utf8");
+            const params = new URLSearchParams(plaintext);
+            assert.ok(["sample@example.test", "second@example.test"].includes(params.get("emailOrPhone")));
+            assert.equal(params.get("password"), "demo*~&密码");
+            assert.match(plaintext, /password=demo%2A~%26/);
+            calls.push("zepp");
+            return new Response(null, {
+              status: 303,
+              headers: { Location: "https://mock.invalid/redirect?access=sample-code&other=1" },
+            });
+          }
+          case "account.huami.com": {
+            const params = new URLSearchParams(await request.text());
+            assert.equal(params.get("code"), "sample-code");
+            assert.equal(params.get("third_name"), "email");
+            calls.push("login");
+            return Response.json({ token_info: { login_token: "fake-login", user_id: 123 } });
+          }
+          case "account-cn.huami.com":
+            assert.equal(url.searchParams.get("login_token"), "fake-login");
+            calls.push("token");
+            return Response.json({ token_info: { app_token: "sample-app" } });
+          case "api-mifit-cn.huami.com": {
+            assert.equal(request.headers.get("apptoken"), "sample-app");
+            const form = new URLSearchParams(await request.text());
+            assert.equal(form.get("userid"), "123");
+            assert.ok(form.get("data_json")?.includes("12345"));
+            calls.push("submit");
+            return uncertain ? new Response(null, { status: 503 }) : Response.json({ message: "success" });
+          }
+          default:
+            assert.fail(`Unexpected outbound host ${url.hostname}`);
+        }
+      } catch (err) {
+        mockError = err;
+        return new Response(null, { status: 500 });
+      }
+    },
+  }));
+  t.after(async () => {
+    await mf.dispose();
+    if (mockError) throw mockError;
+  });
+
+  const db = await mf.getD1Database("DB");
+  const migration = await readFile("migrations/0001_initial.sql", "utf8");
+  await db.batch(migration.split(";").map(statement => statement.trim()).filter(Boolean)
+    .map(statement => db.prepare(statement)));
+
+  const auth = { "Cf-Access-Jwt-Assertion": token };
+  const api = (path, body, headers = {}) => mf.dispatchFetch(origin + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { ...auth, "Content-Type": "application/json", Origin: origin, ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const post = async (path, body, expectedStatus = 200) => {
+    const response = await api(path, body);
+    const data = await response.json();
+    assert.equal(response.status, expectedStatus, JSON.stringify(data));
+    return data;
+  };
+  const getState = async () => (await api("/api/state")).json();
+
+  const denied = await mf.dispatchFetch(origin);
+  assert.equal(denied.status, 403, await denied.text());
+  assert.equal((await mf.dispatchFetch(origin + "/api/state")).status, 403);
+  assert.equal((await mf.dispatchFetch(origin + "/api/state", {
+    headers: { "Cf-Access-Jwt-Assertion": badToken },
+  })).status, 403);
+  const html = await mf.dispatchFetch(origin, { headers: auth });
+  assert.equal(html.status, 200);
+  assert.match(await html.text(), /微信运动管理/);
+
+  const account = { user: "sample@example.test", pwd: "demo*~&密码", min: 12345, max: 12345 };
+  assert.equal((await api("/api/account", account, { Origin: "https://invalid.test" })).status, 403);
+  await post("/api/account", { ...account, pwd: "" }, 400);
+  await post("/api/account", account);
+  const stored = await db.prepare("SELECT credential, device_id FROM accounts").first();
+  assert.match(stored.credential, /^v1\./);
+  assert.ok(!stored.credential.includes(account.pwd));
+  await post("/api/account", { ...account, pwd: "" });
+  assert.deepEqual(await db.prepare("SELECT credential, device_id FROM accounts").first(), stored);
+  assert.ok(!JSON.stringify(await getState()).includes(stored.credential));
+
+  const other = { ...account, user: "disabled@example.test", mode: "gradual", enabled: false };
+  const imported = await post("/api/import", {
+    accounts: [other, { ...account, min: 5, max: 5 }], settings: { default_schedule: "22:30" },
+  });
+  assert.match(imported.msg, /导入 1 个账号/);
+  await post("/api/import", { accounts: [other, { ...other, user: "bad", pwd: "" }] }, 400);
+  assert.equal((await getState()).accounts.length, 2);
+
+  const tick = Date.now();
+  const localTime = new Date(tick + 28_800_000).toISOString().slice(11, 16);
+  const otherTime = localTime === "23:59" ? "00:00" : "23:59";
+  await post("/api/settings", { default_schedule: otherTime });
+  const worker = await mf.getWorker();
+  const cron = () => worker.scheduled({ scheduledTime: tick, cron: "* * * * *" });
+  await post("/api/run_all", {});
+  await post("/api/account/run", { user: account.user }, 409);
+  assert.equal((await getState()).results[0].status, "pending");
+  await Promise.all([cron(), cron()]);
+  assert.deepEqual(calls, ["zepp", "login", "token", "submit"]);
+  assert.equal((await getState()).results[0].status, "success");
+
+  await post("/api/settings", { default_schedule: localTime });
+  uncertain = true;
+  await Promise.all([cron(), cron()]);
+  const after = await getState();
+  assert.equal(after.results[0].status, "unknown");
+  assert.equal(after.accounts.find(value => value.user === account.user).last_run_date,
+    new Date(tick + 28_800_000).toISOString().slice(0, 10));
+  await cron();
+  assert.equal(calls.filter(call => call === "submit").length, 2);
+
+  await post("/api/account/toggle", { user: account.user });
+  await post("/api/run_all", {}, 409);
+  await post("/api/account/run", { user: account.user });
+  await post("/api/account/delete", { user: account.user });
+  await cron();
+  assert.equal((await getState()).results[0].status, "cancelled");
+  assert.equal(calls.filter(call => call === "submit").length, 2);
+
+  uncertain = false;
+  await post("/api/settings", { default_schedule: otherTime });
+  await post("/api/account", account);
+  const second = { ...account, user: "second@example.test" };
+  await post("/api/account", second);
+  const batch = await post("/api/run_all", {});
+  assert.match(batch.msg, /已安排 2 个账号/);
+  await cron();
+  assert.equal(calls.filter(call => call === "submit").length, 4);
+  const latestJobs = await db.prepare("SELECT status FROM jobs ORDER BY id DESC LIMIT 2").all();
+  assert.deepEqual(latestJobs.results, [{ status: "success" }, { status: "success" }]);
+});
