@@ -131,7 +131,6 @@ function refresh(explicit = false) {
         $("default-schedule").value = next.settings.default_schedule;
       }
       state = next;
-      $("logout").hidden = state.auth_mode !== "password";
       const enabled = state.accounts.filter(account => account.enabled).length;
       $("total-count").textContent = formatNumber.format(state.accounts.length);
       $("enabled-count").textContent = formatNumber.format(enabled);

@@ -10,7 +10,8 @@ interface Env {
   ASSETS: Fetcher;
   CREDENTIAL_KEY: string;
   AUTH_MODE: "password" | "access";
-  ADMIN_PASSWORD_HASH?: string;
+  ADMIN_USERNAME?: string;
+  ADMIN_PASSWORD?: string;
   LOGIN_LIMIT?: RateLimit;
   ACCESS_TEAM: string;
   ACCESS_AUD: string;
@@ -308,7 +309,7 @@ export default {
     try {
       if (env.AUTH_MODE === "password") {
         if (url.pathname === "/login") return await login(request, env, url);
-        if (url.pathname === "/logout") return await logout(request, env, url);
+        if (url.pathname === "/logout") return await logout(request, env, url, "password");
         if (url.pathname === "/styles.css" && ["GET", "HEAD"].includes(request.method)) {
           return await env.ASSETS.fetch(request);
         }
@@ -318,6 +319,7 @@ export default {
       } else if (env.AUTH_MODE !== "access" || !await accessAuthorized(request, env)) {
         return error("请通过 Cloudflare Access 登录", 403);
       }
+      if (url.pathname === "/logout") return await logout(request, env, url, "access");
       return isApi ? await routeApi(request, env, url) : await env.ASSETS.fetch(request);
     } catch {
       console.error("WeChatStep API request failed", url.pathname);

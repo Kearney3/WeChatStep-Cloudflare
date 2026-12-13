@@ -18,14 +18,15 @@ Cloudflare 版使用 Workers、Static Assets、D1 和 Cron Triggers。管理页�
 
    登录身份可访问多个 Cloudflare 账户时，通过 `npx cf auth whoami` 确认目标账户，再设置 `CLOUDFLARE_ACCOUNT_ID`。
 
-3. 在 **Workers & Pages → 你的 Worker → Settings → Variables and Secrets** 添加以下两个 **Secret**。两项值均可在本机生成。
+3. 在 **Workers & Pages → 你的 Worker → Settings → Variables and Secrets** 添加以下三个 **Secret**。管理员用户名和密码可直接填写原值。
 
    | Secret | 如何生成和使用 |
    | --- | --- |
    | `CREDENTIAL_KEY` | 运行 `openssl rand -base64 32`，复制输出。它用于加密 Zepp Life 密码，恢复 D1 时需要同一份密钥。 |
-   | `ADMIN_PASSWORD_HASH` | 运行 `node scripts/generate-admin-password.mjs`，把输出的 **ADMIN_PASSWORD_HASH** 写入 Secret。把另一行的管理员密码存进密码管理器，登录时输入该密码。 |
+   | `ADMIN_USERNAME` | 管理页登录用户名。 |
+   | `ADMIN_PASSWORD` | 管理页登录密码。 |
 
-4. 打开 Worker 地址，用生成的管理员密码登录，添加账号并点「验证登录」。部署按钮会创建 Worker 和 D1 绑定，数据库迁移和 Secret 需要按上述步骤完成。首次构建遇到 D1 自动创建失败时，可改用命令行部署。
+4. 打开 Worker 地址，用设置的管理员用户名和密码登录，添加账号并点「验证登录」。部署按钮会创建 Worker 和 D1 绑定，数据库迁移和 Secret 需要按上述步骤完成。首次构建遇到 D1 自动创建失败时，可改用命令行部署。
 
 建议在 **Settings → Build → Build variables and secrets** 填入当前 `WECHATSTEP_D1_ID` 及 `WECHATSTEP_WORKER_NAME`，以便后续构建明确使用同一个数据库和 Worker。运行时 Secret 继续通过 **Variables and Secrets** 管理。
 
@@ -41,23 +42,28 @@ export WECHATSTEP_D1_ID='填入 D1 数据库 ID'
 npx cf d1 migrations apply "$WECHATSTEP_D1_ID"
 ```
 
-分别运行 `openssl rand -base64 32` 和 `node scripts/generate-admin-password.mjs`。将加密密钥和管理员密码哈希写入仅自己可读的本地 `.env.worker-secrets` 文件，再部署。
+运行 `openssl rand -base64 32` 生成 Zepp Life 凭据加密密钥。将加密密钥、管理员用户名和密码写入仅自己可读的本地 `.env.worker-secrets.json` 文件，再部署。
 
-```dotenv
-CREDENTIAL_KEY=填入加密密钥
-ADMIN_PASSWORD_HASH=填入管理员密码哈希
+```json
+{
+  "CREDENTIAL_KEY": "填入加密密钥",
+  "ADMIN_USERNAME": "填入管理员用户名",
+  "ADMIN_PASSWORD": "填入管理员密码"
+}
 ```
 
 ```sh
 export WECHATSTEP_AUTH_MODE=password
-npm run deploy -- --no-provision --secrets-file .env.worker-secrets
+npm run deploy -- --no-provision --secrets-file .env.worker-secrets.json
 ```
 
 自定义 Worker 名称时设置 `WECHATSTEP_WORKER_NAME`。后续部署前先应用 D1 迁移，已有 Secret 可通过 Worker 设置管理。
 
 ### 管理员会话
 
-内置登录使用脚本生成的高强度密码，Worker 仅配置其哈希。请使用生成器生成密码，直接把普通口令做 SHA-256 会降低抗猜测能力。会话最长 12 小时，退出时立即撤销当前会话。重新运行生成器并更新 `ADMIN_PASSWORD_HASH` 会使旧密码和旧会话失效。更换管理员密码时继续使用已有的 `CREDENTIAL_KEY`。
+管理员用户名和密码直接配置为 Worker Secret。会话最长 12 小时，点击右上角「退出登录」会撤销当前会话。修改用户名或密码后，旧会话会失效。更改管理员登录信息时继续使用原来的 `CREDENTIAL_KEY`。
+
+已使用旧版密码哈希的实例，请在升级前配置 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`。新版只读取这两个 Secret，升级后需要重新登录；旧的 `ADMIN_PASSWORD_HASH` 可从该 Worker 移除。
 
 ### Cloudflare Access 模式
 
@@ -69,7 +75,7 @@ npm run deploy -- --no-provision --secrets-file .env.worker-secrets
 | `WECHATSTEP_ACCESS_TEAM` | 团队域名，例如 `your-team.cloudflareaccess.com`，不加 `https://` |
 | `WECHATSTEP_ACCESS_AUD` | Access 应用的 Audience Tag |
 
-已配置 Access 变量的旧实例会自动沿用 Access 模式。新实例默认使用内置密码模式。两种模式都需要 `CREDENTIAL_KEY`。 [Cloudflare Access 配置](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+已配置 Access 变量的旧实例会自动沿用 Access 模式。新实例默认使用内置密码模式。两种模式都需要 `CREDENTIAL_KEY`。点击「退出登录」会交由 Cloudflare Access 结束会话，同一团队的其他 Access 应用可能也会要求重新登录。 [Cloudflare Access 配置](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
 
 ## 导入旧版数据
 

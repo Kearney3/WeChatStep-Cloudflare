@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createDecipheriv, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -122,6 +122,7 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   const auth = { "Cf-Access-Jwt-Assertion": token };
   const api = (path, body, headers = {}) => mf.dispatchFetch(origin + path, {
     method: body === undefined ? "GET" : "POST",
+    redirect: "manual",
     headers: { ...auth, "Content-Type": "application/json", Origin: origin, ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -141,7 +142,13 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   })).status, 403);
   const html = await mf.dispatchFetch(origin, { headers: auth });
   assert.equal(html.status, 200);
-  assert.match(await html.text(), /微信运动管理/);
+  const markup = await html.text();
+  assert.match(markup, /微信运动管理/);
+  assert.match(markup, /<form action="\/logout" method="post" id="logout">/);
+  const accessLogout = await api("/logout", {});
+  assert.equal(accessLogout.status, 303);
+  assert.equal(accessLogout.headers.get("Location"), "/cdn-cgi/access/logout");
+  assert.equal((await api("/logout", {}, { Origin: "https://invalid.test" })).status, 403);
 
   const account = { user: "sample@example.test", pwd: "demo*~&密码", min: 12345, max: 12345 };
   assert.equal((await api("/api/account", account, { Origin: "https://invalid.test" })).status, 403);
@@ -340,9 +347,9 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
 });
 
 test("password mode uses an expiring, revocable session and rejects cross-origin requests", async t => {
-  const password = randomBytes(32).toString("base64url");
-  const passwordHash = createHash("sha256").update(password).digest("hex");
-  const bindings = { AUTH_MODE: "password", ADMIN_PASSWORD_HASH: passwordHash };
+  const username = "管理员+admin";
+  const password = " 空格&=密码 " + randomBytes(16).toString("base64url");
+  const bindings = { AUTH_MODE: "password", ADMIN_USERNAME: username, ADMIN_PASSWORD: password };
   const options = () => convertV4MiniflareOptions({
     name: "wechat-step-password",
     modules: true,
@@ -371,7 +378,7 @@ test("password mode uses an expiring, revocable session and rejects cross-origin
     mf.dispatchFetch(origin + path, {
       method: "POST", redirect: "manual",
       headers: { Origin: from, "CF-Connecting-IP": address, Cookie: cookie },
-      body: new URLSearchParams(fields),
+      body: new URLSearchParams({ username, ...fields }),
     });
 
   assert.equal((await get("/")).headers.get("Location"), "/login");
@@ -383,8 +390,9 @@ test("password mode uses an expiring, revocable session and rejects cross-origin
   assert.equal(loginPage.headers.get("Cache-Control"), "no-store");
   assert.match(await loginPage.text(), /管理员登录/);
   assert.equal((await post("/login", { password }, { from: "https://other.test" })).status, 403);
-  assert.equal((await post("/login", { password: "x".repeat(600) })).status, 401);
+  assert.equal((await post("/login", { password: "x".repeat(4200) })).status, 401);
   assert.equal((await post("/login", { password: "wrong" })).status, 401);
+  assert.equal((await post("/login", { username: "different-user", password })).status, 401);
   assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM admin_sessions").first()).count, 0);
 
   const response = await post("/login", { password });
@@ -423,10 +431,10 @@ test("password mode uses an expiring, revocable session and rejects cross-origin
   const rotating = await post("/login", { password }, { address: "192.0.2.4" });
   const oldSession = rotating.headers.get("Set-Cookie").split(";")[0];
   assert.equal((await get("/api/state", oldSession)).status, 200);
-  bindings.ADMIN_PASSWORD_HASH = createHash("sha256").update("new-password").digest("hex");
+  bindings.ADMIN_PASSWORD = "other password";
   await mf.setOptions(options());
   assert.equal((await get("/api/state", oldSession)).status, 401);
-  delete bindings.ADMIN_PASSWORD_HASH;
+  delete bindings.ADMIN_USERNAME;
   await mf.setOptions(options());
   assert.equal((await get("/login")).status, 503);
 });

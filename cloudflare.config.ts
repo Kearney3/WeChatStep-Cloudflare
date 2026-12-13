@@ -18,7 +18,8 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       DB: bindings.d1({ name: "wechat-step-cloudflare", id: process.env.WECHATSTEP_D1_ID || undefined }),
       AUTH_MODE: bindings.text(authMode),
-      ADMIN_PASSWORD_HASH: authMode === "password" && bindings.secret(),
+      ADMIN_USERNAME: authMode === "password" && bindings.secret(),
+      ADMIN_PASSWORD: authMode === "password" && bindings.secret(),
       LOGIN_LIMIT: authMode === "password" && bindings.rateLimit({
         namespace: "9204103", simple: { limit: 5, period: 60 },
       }),

@@ -18,8 +18,10 @@
       <header class="panel-head"><h1 id="login-title">管理员登录</h1></header>
       <form class="login-form" method="post" action="/login">
         <!-- status -->
-        <label for="password">管理员密码</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="43" required autofocus>
+        <label for="username">用户名</label>
+        <input id="username" name="username" type="text" autocomplete="username" maxlength="128" required autofocus>
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
         <button class="button primary" type="submit">登录</button>
       </form>
     </section>
