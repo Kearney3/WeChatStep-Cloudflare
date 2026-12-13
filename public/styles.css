@@ -73,7 +73,7 @@ input, select { min-height: 42px; width: 100%; min-width: 0; color: inherit; bac
 .pill { border-radius: 30px; padding: .15rem .5rem; font-size: .72rem; font-weight: 655; white-space: nowrap; }
 .pill-on, .success { background: #e2f2ea; color: #155942; }
 .pill-off, .cancelled { background: #edf1ef; color: #455a54; }
-.pending, .running { background: #e7effc; color: #294e83; }
+.pending, .retrying, .running { background: #e7effc; color: #294e83; }
 .unknown { background: #fff1d5; color: #79500d; }
 .failed { background: #fbe9e9; color: #912b2b; }
 .account-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .15rem .35rem; }

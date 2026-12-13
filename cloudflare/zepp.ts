@@ -9,6 +9,7 @@ export interface Submission {
   ok: boolean;
   msg: string;
   unknown?: boolean;
+  retryAt?: number;
 }
 
 function form(fields: Record<string, string>): string {
@@ -30,14 +31,45 @@ export async function loginPayload(user: string, password: string): Promise<Arra
   return crypto.subtle.encrypt({ name: "AES-CBC", iv: encoder.encode("MAAAYAAAAAAAAABg") }, key, encoder.encode(payload));
 }
 
-function upstream(url: string | URL, init: RequestInit, milliseconds = 20_000) {
-  return fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(milliseconds) });
+function retryAfter(value: string | null): number {
+  if (!value) return 0;
+  const time = /^\d+$/.test(value) ? Date.now() + Number(value) * 1000 : Date.parse(value);
+  return Number.isSafeInteger(time) ? Math.max(0, time) : 0;
+}
+
+class UpstreamFailure extends Error {
+  constructor(readonly status?: number, readonly retryAt = 0) {
+    super(status === undefined ? "Upstream request failed" : `HTTP ${status}`);
+  }
+
+  get retryable() {
+    return this.status === undefined || this.status === 429 || this.status >= 500;
+  }
+
+  static response(response: Response) {
+    return new UpstreamFailure(response.status, retryAfter(response.headers.get("Retry-After")));
+  }
+}
+
+async function upstream(url: string | URL, init: RequestInit, milliseconds = 20_000) {
+  try {
+    return await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(milliseconds) });
+  } catch {
+    throw new UpstreamFailure();
+  }
 }
 
 async function responseJson<T>(response: Response): Promise<T> {
-  if (response.ok) return response.json<T>();
-  await response.body?.cancel();
-  throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw UpstreamFailure.response(response);
+  }
+  try {
+    return await response.json<T>();
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof DOMException) throw new UpstreamFailure();
+    throw error;
+  }
 }
 
 const templateDate = template.match(/date%22%3A%22(.*?)%22%2C%22data/)?.[1];
@@ -47,8 +79,6 @@ function makeReport(date: string, steps: number): string {
   if (!templateDate || !templateSteps) throw new Error("Invalid step report template");
   return template.replaceAll(templateDate, date).replaceAll(templateSteps, String(steps));
 }
-
-class LoginRateLimited extends Error {}
 
 async function requestAccessCode(user: string, password: string): Promise<string | null> {
   const body = await loginPayload(user, password);
@@ -61,18 +91,13 @@ async function requestAccessCode(user: string, password: string): Promise<string
     "x-hm-ekv": "1",
     "hm-privacy-ceip": "false",
   };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await upstream("https://api-user.zepp.com/v2/registrations/tokens", {
-      method: "POST", headers, body,
-    }, 15_000);
-    const location = response.headers.get("Location") ?? "";
-    await response.body?.cancel();
-    if (response.status === 303) return location.match(/(?<=[?&]access=)[^&]+/)?.[0] ?? null;
-    if (response.status >= 500) throw new Error("Zepp login unavailable");
-    if (response.status !== 429) return null;
-    if (attempt === 1) throw new LoginRateLimited();
-    await new Promise(resolve => setTimeout(resolve, 2_000));
-  }
+  const response = await upstream("https://api-user.zepp.com/v2/registrations/tokens", {
+    method: "POST", headers, body,
+  }, 15_000);
+  const location = response.headers.get("Location") ?? "";
+  await response.body?.cancel();
+  if (response.status === 303) return location.match(/(?<=[?&]access=)[^&]+/)?.[0] ?? null;
+  if (response.status === 429 || response.status >= 500) throw UpstreamFailure.response(response);
   return null;
 }
 
@@ -127,25 +152,35 @@ async function appToken(loginToken: string) {
 
 type Authentication =
   | { ok: true; token: string; userId: string | number }
-  | { ok: false; status: 422 | 429 | 502; msg: string };
+  | { ok: false; status: 422 | 429 | 502; msg: string; retryAt?: number };
+
+function authenticationError(error: unknown, stage: "login" | "token"): Authentication {
+  if (error instanceof UpstreamFailure && error.retryable) {
+    const limited = error.status === 429;
+    return {
+      ok: false, status: limited ? 429 : 502, retryAt: error.retryAt,
+      msg: limited ? "Zepp 请求过于频繁" : "Zepp 登录或令牌服务暂不可用",
+    };
+  }
+  return stage === "login"
+    ? { ok: false, status: 422, msg: "Zepp 登录未成功，请检查账号、密码及账号状态" }
+    : { ok: false, status: 502, msg: "Zepp 登录成功，但获取应用令牌失败" };
+}
 
 export async function authenticateZepp(user: string, password: string, deviceId: string): Promise<Authentication> {
   let session: Awaited<ReturnType<typeof login>>;
   try {
     session = await login(user, password, deviceId);
   } catch (error) {
-    if (error instanceof LoginRateLimited) {
-      return { ok: false, status: 429, msg: "Zepp 登录请求过于频繁，请稍后重试" };
-    }
-    return { ok: false, status: 502, msg: "Zepp 登录接口暂不可用，请稍后重试" };
+    return authenticationError(error, "login");
   }
   if (!session) return { ok: false, status: 422, msg: "Zepp 登录未成功，请检查账号、密码及账号状态" };
 
   let token: string | undefined;
   try {
     token = await appToken(session.loginToken);
-  } catch {
-    return { ok: false, status: 502, msg: "Zepp 登录成功，但获取应用令牌失败" };
+  } catch (error) {
+    return authenticationError(error, "token");
   }
   if (!token) return { ok: false, status: 502, msg: "Zepp 登录成功，但未返回应用令牌" };
   return { ok: true, token, userId: session.userId };
@@ -156,7 +191,7 @@ export async function submitSteps(
 ): Promise<Submission> {
   const step = Math.floor(Math.random() * (max - min + 1)) + min;
   const auth = await authenticateZepp(user, password, deviceId);
-  if (!auth.ok) return { ok: false, msg: auth.msg };
+  if (!auth.ok) return { ok: false, msg: auth.msg, retryAt: auth.retryAt };
 
   const now = Date.now();
   const report = makeReport(beijingTime(now).date, step);
@@ -168,7 +203,10 @@ export async function submitSteps(
     });
     if (response.status >= 400 && response.status < 500) {
       await response.body?.cancel();
-      return { ok: false, msg: `Zepp 拒绝提交（HTTP ${response.status}）` };
+      return {
+        ok: false, msg: `Zepp 拒绝提交（HTTP ${response.status}）`,
+        retryAt: response.status === 429 ? retryAfter(response.headers.get("Retry-After")) : undefined,
+      };
     }
     const { message } = await responseJson<{ message?: string }>(response);
     return message === "success"

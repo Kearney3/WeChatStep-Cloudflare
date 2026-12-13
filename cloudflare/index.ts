@@ -214,21 +214,26 @@ async function state(db: D1Database) {
       FROM accounts CROSS JOIN settings ORDER BY user
     `),
     db.prepare(`
-      SELECT display_user AS user, mode_label AS mode, status, message, created_at, finished_at
+      SELECT display_user AS user, mode_label AS mode, status, message, created_at, finished_at, attempt_count, next_attempt_at
       FROM jobs ORDER BY COALESCE(finished_at, created_at) DESC, id DESC LIMIT 30
     `),
   ]);
   return json({
     accounts: accounts.results.map(account => ({ ...account, enabled: account.enabled === 1 })),
     settings: settings.results[0] ?? { default_schedule: defaultSchedule },
-    results: jobs.results.map(job => ({
-      time: beijingTime(Number(job.finished_at ?? job.created_at)).display,
-      user: maskUser(String(job.user)),
-      mode: job.mode,
-      msg: job.message ?? (job.status === "pending" ? "等待执行" : "执行中"),
-      ok: job.status === "success",
-      status: job.status,
-    })),
+    results: jobs.results.map(job => {
+      const retrying = job.status === "pending" && Number(job.next_attempt_at) > 0;
+      return {
+        time: beijingTime(Number(job.finished_at ?? job.created_at)).display,
+        user: maskUser(String(job.user)),
+        mode: job.mode,
+        msg: job.message ?? (job.status === "pending" ? "等待执行" : "执行中"),
+        ok: job.status === "success",
+        status: retrying ? "retrying" : job.status,
+        attempts: job.attempt_count,
+        next_retry: retrying ? beijingTime(Number(job.next_attempt_at)).display : null,
+      };
+    }),
     gradual_hours: gradualHours,
     queued: true,
   });
@@ -284,7 +289,7 @@ async function routeApi(request: Request, env: Env, url: URL): Promise<Response>
       const count = await enqueueManual(env.DB, body.user);
       if (count) return json({ ok: true, msg: "已安排执行，结果见最近执行记录" });
       const present = await env.DB.prepare("SELECT 1 FROM accounts WHERE user = ?").bind(body.user).first();
-      return present ? error("该账号已有手动任务或正在执行", 409) : error("账号不存在", 404);
+      return present ? error("该账号已有手动任务、正在执行或等待重试", 409) : error("账号不存在", 404);
     }
     default:
       return error("接口不存在", 404);

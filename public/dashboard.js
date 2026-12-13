@@ -3,7 +3,7 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[char]);
 const statusLabels = {
-  pending: "待执行", running: "执行中", success: "成功",
+  pending: "待执行", retrying: "等待重试", running: "执行中", success: "成功",
   failed: "失败", unknown: "结果未知", cancelled: "已取消",
 };
 const formatNumber = new Intl.NumberFormat("zh-CN");
@@ -110,9 +110,12 @@ function drawHistory(results) {
   historyRows = serialized;
   $("history-list").innerHTML = results.length ? results.map(result => {
     const status = Object.hasOwn(statusLabels, result.status) ? result.status : "unknown";
+    const details = [result.mode, result.msg];
+    if (result.attempts > 1) details.push(`已尝试 ${result.attempts} 次`);
+    if (result.next_retry) details.push(`${result.next_retry} 后重试`);
     return `<li class="history-item">
       <time>${escapeHtml(result.time)}</time>
-      <div class="history-info"><b>${escapeHtml(result.user)}</b><span>${escapeHtml(result.mode)} · ${escapeHtml(result.msg)}</span></div>
+      <div class="history-info"><b>${escapeHtml(result.user)}</b><span>${escapeHtml(details.join(" · "))}</span></div>
       <span class="pill ${status}">${statusLabels[status]}</span>
     </li>`;
   }).join("") : '<li class="empty">账号开始执行后，状态和结果会显示在这里。</li>';

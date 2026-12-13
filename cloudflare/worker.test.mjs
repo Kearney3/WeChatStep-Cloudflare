@@ -23,6 +23,8 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   let mockError;
   let uncertain = false;
   let tokenUnavailable = false;
+  let loginUnavailable = false;
+  let submissionLimited = false;
 
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: "wechat-step",
@@ -59,6 +61,7 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
             assert.equal(params.get("password"), "demo*~&密码");
             assert.match(plaintext, /password=demo%2A~%26/);
             calls.push("zepp");
+            if (loginUnavailable) return new Response(null, { status: 503, headers: { "Retry-After": "120" } });
             return new Response(null, {
               status: 303,
               headers: { Location: "https://mock.invalid/redirect?access=sample-code&other=1" },
@@ -81,6 +84,7 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
             assert.equal(form.get("userid"), "123");
             assert.ok(form.get("data_json")?.includes("12345"));
             calls.push("submit");
+            if (submissionLimited) return new Response(null, { status: 429, headers: { "Retry-After": "600" } });
             return uncertain ? new Response(null, { status: 503 }) : Response.json({ message: "success" });
           }
           default:
@@ -98,9 +102,20 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   });
 
   const db = await mf.getD1Database("DB");
-  const migration = await readFile("migrations/0001_initial.sql", "utf8");
-  await db.batch(migration.split(";").map(statement => statement.trim()).filter(Boolean)
-    .map(statement => db.prepare(statement)));
+  async function applyMigration(name) {
+    const migration = await readFile("migrations/" + name, "utf8");
+    await db.batch(migration.split(";").map(statement => statement.trim()).filter(Boolean)
+      .map(statement => db.prepare(statement)));
+  }
+  await applyMigration("0001_initial.sql");
+  await db.prepare(`
+    INSERT INTO jobs (display_user, mode_label, min_steps, max_steps, status, created_at)
+    VALUES ('legacy', '手动', 1, 1, 'success', 1)
+  `).run();
+  await applyMigration("0002_job_retries.sql");
+  assert.deepEqual(await db.prepare("SELECT status, attempt_count, next_attempt_at FROM jobs").first(),
+    { status: "success", attempt_count: 0, next_attempt_at: 0 });
+  await db.prepare("DELETE FROM jobs WHERE display_user = 'legacy'").run();
 
   const auth = { "Cf-Access-Jwt-Assertion": token };
   const api = (path, body, headers = {}) => mf.dispatchFetch(origin + path, {
@@ -189,6 +204,8 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   await Promise.all([cron(), cron()]);
   const after = await getState();
   assert.equal(after.results[0].status, "unknown");
+  assert.equal(after.results[0].attempts, 1);
+  assert.equal(after.results[0].next_retry, null);
   assert.equal(after.accounts.find(value => value.user === account.user).last_run_date,
     new Date(tick + 28_800_000).toISOString().slice(0, 10));
   await cron();
@@ -242,4 +259,80 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   await cron();
   assert.equal(calls.filter(call => call === "submit").length, 4);
   await post("/api/account", { ...account, original_user: account.user }, 404);
+
+  async function latestJob(user) {
+    return db.prepare("SELECT * FROM jobs WHERE account_user = ? ORDER BY id DESC LIMIT 1").bind(user).first();
+  }
+  async function makeDue(job, simulateSameDayAsRetry = 0) {
+    // Move the test job across due times without sleeping. Pick its creation day to
+    // match the next delay when the suite runs close to midnight in Beijing.
+    await db.prepare("UPDATE jobs SET next_attempt_at = 0, created_at = ? WHERE id = ?")
+      .bind(Date.now() + simulateSameDayAsRetry, job.id).run();
+  }
+
+  // 503 before submission, then an explicit submit 429, then one successful retry.
+  loginUnavailable = true;
+  await post("/api/account/run", { user: second.user });
+  const firstJob = await latestJob(second.user);
+  await makeDue(firstJob, 120_000);
+  const firstStart = Date.now();
+  await Promise.all([cron(), cron()]);
+  const firstRetry = await latestJob(second.user);
+  assert.equal(firstRetry.id, firstJob.id);
+  assert.equal(firstRetry.status, "pending");
+  assert.equal(firstRetry.attempt_count, 1);
+  assert.ok(firstRetry.next_attempt_at >= firstStart + 120_000);
+  assert.equal((await getState()).results.find(result => result.status === "retrying").attempts, 1);
+  assert.notEqual((await getState()).results.find(result => result.status === "retrying").next_retry, null);
+  assert.equal(calls.filter(call => call === "submit").length, 4);
+  const callCount = calls.length;
+  await post("/api/account/run", { user: second.user }, 409);
+  await cron();
+  assert.equal(calls.length, callCount);
+
+  loginUnavailable = false;
+  submissionLimited = true;
+  await makeDue(firstRetry, 600_000);
+  const secondStart = Date.now();
+  await Promise.all([cron(), cron()]);
+  const secondRetry = await latestJob(second.user);
+  assert.equal(secondRetry.status, "pending");
+  assert.equal(secondRetry.attempt_count, 2);
+  assert.ok(secondRetry.next_attempt_at >= secondStart + 600_000);
+  assert.equal(calls.filter(call => call === "submit").length, 5);
+
+  submissionLimited = false;
+  await makeDue(secondRetry);
+  await Promise.all([cron(), cron()]);
+  assert.equal((await latestJob(second.user)).status, "success");
+  assert.equal((await latestJob(second.user)).attempt_count, 3);
+  assert.equal(calls.filter(call => call === "submit").length, 6);
+
+  // Limit retries to two even when the failure persists.
+  loginUnavailable = true;
+  await post("/api/account/run", { user: second.user });
+  for (const delay of [120_000, 300_000, 0]) {
+    await makeDue(await latestJob(second.user), delay);
+    const started = Date.now();
+    await cron();
+    const job = await latestJob(second.user);
+    if (delay) {
+      assert.equal(job.status, "pending");
+      assert.ok(job.next_attempt_at >= started + delay);
+    }
+  }
+  const exhausted = await latestJob(second.user);
+  assert.equal(exhausted.status, "failed");
+  assert.equal(exhausted.attempt_count, 3);
+  assert.match(exhausted.message, /已达重试次数上限/);
+
+  loginUnavailable = false;
+  await post("/api/account", { ...second, pwd: "wrong-password" });
+  await post("/api/account/run", { user: second.user });
+  await cron();
+  const badCredentials = await latestJob(second.user);
+  assert.equal(badCredentials.status, "failed");
+  assert.equal(badCredentials.attempt_count, 1);
+  assert.equal(badCredentials.next_attempt_at, 0);
+  assert.equal(calls.filter(call => call === "submit").length, 6);
 });
