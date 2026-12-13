@@ -2,17 +2,17 @@
 
 通过网页管理多个 Zepp Life 账号，按北京时间定时提交步数，并通过已绑定的 Zepp Life 同步通道更新微信运动。
 
-应用由 Cloudflare Workers 托管，Static Assets 提供管理页，D1 保存账号和执行结果，Cron Triggers 处理定时和手动任务。管理页通过 Cloudflare Access 登录，账号密码加密保存在 D1。
+应用由 Cloudflare Workers 托管，Static Assets 提供管理页，D1 保存账号和执行结果，Cron Triggers 处理定时和手动任务。管理页默认使用内置管理员密码登录，也支持 Cloudflare Access。Zepp Life 账号密码加密保存在 D1。
 
 ## 一键部署到 Cloudflare
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FKearney3%2FWeChatStep-Cloudflare)
 
 1. 点击按钮，登录 Cloudflare 和 GitHub，选择仓库与 Worker 名称，然后部署。Cloudflare 会创建新仓库、Worker 和 D1 绑定。
-2. 对绑定的 D1 数据库应用迁移，给 Worker 添加 `CREDENTIAL_KEY`，并设置只允许管理员登录的 Cloudflare Access。
-3. 配好 Access 的团队域名和 Audience Tag 后重新部署。从 Access 登录，再添加已绑定微信的 Zepp Life 账号。
+2. 对绑定的 D1 数据库应用迁移，给 Worker 添加 `CREDENTIAL_KEY` 和 `ADMIN_PASSWORD_HASH` 两个 Secret。
+3. 打开 Worker 地址，用生成的管理员密码登录，再添加已绑定微信的 Zepp Life 账号。
 
-[查看一键部署后的完整配置步骤](docs/cloudflare.md#一键部署) · [使用命令行部署](docs/cloudflare.md#命令行部署)
+[查看一键部署后的完整配置步骤](docs/cloudflare.md#一键部署) · [使用命令行部署](docs/cloudflare.md#命令行部署) · [配置 Cloudflare Access](docs/cloudflare.md#cloudflare-access-模式)
 
 ## 操作说明
 

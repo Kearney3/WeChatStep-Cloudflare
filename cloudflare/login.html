@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102e2a">
+  <title>管理员登录 · WeChatStep</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="shell top-inner">
+      <div class="identity"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span> WeChatStep</div>
+    </div>
+  </header>
+  <main class="shell login-main">
+    <section class="panel" aria-labelledby="login-title">
+      <header class="panel-head"><h1 id="login-title">管理员登录</h1></header>
+      <form class="login-form" method="post" action="/login">
+        <!-- status -->
+        <label for="password">管理员密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="43" required autofocus>
+        <button class="button primary" type="submit">登录</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

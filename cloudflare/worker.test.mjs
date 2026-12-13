@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createDecipheriv, randomBytes } from "node:crypto";
+import { createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -36,6 +36,7 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
     assets: { directory: `${production}/assets`, binding: "ASSETS", run_worker_first: true, routerConfig: { has_user_worker: true } },
     cronTriggers: ["* * * * *"],
     bindings: {
+      AUTH_MODE: "access",
       ACCESS_TEAM: team,
       ACCESS_AUD: audience,
       CREDENTIAL_KEY: randomBytes(32).toString("base64"),
@@ -113,6 +114,7 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
     VALUES ('legacy', '手动', 1, 1, 'success', 1)
   `).run();
   await applyMigration("0002_job_retries.sql");
+  await applyMigration("0003_admin_sessions.sql");
   assert.deepEqual(await db.prepare("SELECT status, attempt_count, next_attempt_at FROM jobs").first(),
     { status: "success", attempt_count: 0, next_attempt_at: 0 });
   await db.prepare("DELETE FROM jobs WHERE display_user = 'legacy'").run();
@@ -335,4 +337,96 @@ test("built Worker protects the UI, persists accounts, and processes manual and 
   assert.equal(badCredentials.attempt_count, 1);
   assert.equal(badCredentials.next_attempt_at, 0);
   assert.equal(calls.filter(call => call === "submit").length, 6);
+});
+
+test("password mode uses an expiring, revocable session and rejects cross-origin requests", async t => {
+  const password = randomBytes(32).toString("base64url");
+  const passwordHash = createHash("sha256").update(password).digest("hex");
+  const bindings = { AUTH_MODE: "password", ADMIN_PASSWORD_HASH: passwordHash };
+  const options = () => convertV4MiniflareOptions({
+    name: "wechat-step-password",
+    modules: true,
+    scriptPath: `${production}/bundle/index.js`,
+    compatibilityDate: "2026-12-10",
+    modulesRoot: `${production}/bundle`,
+    d1Databases: ["DB"],
+    assets: { directory: `${production}/assets`, binding: "ASSETS", run_worker_first: true, routerConfig: { has_user_worker: true } },
+    bindings,
+    ratelimits: { LOGIN_LIMIT: { namespace_id: "9204103", simple: { limit: 5, period: 60 } } },
+  });
+
+  const mf = new Miniflare(options());
+  t.after(() => mf.dispose());
+  const db = await mf.getD1Database("DB");
+  for (const migration of ["0001_initial.sql", "0002_job_retries.sql", "0003_admin_sessions.sql"]) {
+    const sql = await readFile("migrations/" + migration, "utf8");
+    await db.batch(sql.split(";").map(statement => statement.trim()).filter(Boolean)
+      .map(statement => db.prepare(statement)));
+  }
+
+  const get = (path, cookie) => mf.dispatchFetch(origin + path, {
+    redirect: "manual", headers: cookie ? { Cookie: cookie } : undefined,
+  });
+  const post = (path, fields, { from = origin, address = "192.0.2.1", cookie = "" } = {}) =>
+    mf.dispatchFetch(origin + path, {
+      method: "POST", redirect: "manual",
+      headers: { Origin: from, "CF-Connecting-IP": address, Cookie: cookie },
+      body: new URLSearchParams(fields),
+    });
+
+  assert.equal((await get("/")).headers.get("Location"), "/login");
+  assert.equal((await get("/dashboard.js")).status, 303);
+  assert.equal((await get("/styles.css")).status, 200);
+  assert.equal((await get("/api/state")).status, 401);
+  const loginPage = await get("/login");
+  assert.equal(loginPage.status, 200);
+  assert.equal(loginPage.headers.get("Cache-Control"), "no-store");
+  assert.match(await loginPage.text(), /管理员登录/);
+  assert.equal((await post("/login", { password }, { from: "https://other.test" })).status, 403);
+  assert.equal((await post("/login", { password: "x".repeat(600) })).status, 401);
+  assert.equal((await post("/login", { password: "wrong" })).status, 401);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM admin_sessions").first()).count, 0);
+
+  const response = await post("/login", { password });
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get("Location"), "/");
+  const cookie = response.headers.get("Set-Cookie");
+  assert.match(cookie, /^__Host-wechatstep_session=[A-Za-z0-9_-]{43}; Max-Age=43200; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+  const session = cookie.split(";")[0];
+  assert.equal((await get("/", session)).status, 200);
+  assert.equal((await get("/dashboard.js", session)).status, 200);
+  assert.equal((await get("/login", session)).headers.get("Location"), "/");
+  assert.equal((await get("/api/state", session)).status, 200);
+  assert.equal((await (await get("/api/state", session)).json()).auth_mode, "password");
+  const stored = await db.prepare("SELECT verifier FROM admin_sessions").first();
+  assert.match(stored.verifier, /^[a-f0-9]{64}$/);
+  assert.ok(!session.includes(stored.verifier));
+
+  assert.equal((await get("/logout", session)).status, 405);
+  assert.equal((await post("/logout", {}, { cookie: session, from: "https://other.test" })).status, 403);
+  const logout = await post("/logout", {}, { cookie: session });
+  assert.equal(logout.status, 303);
+  assert.match(logout.headers.get("Set-Cookie"), /Max-Age=0/);
+  assert.equal((await get("/api/state", session)).status, 401);
+
+  const expiredLogin = await post("/login", { password }, { address: "192.0.2.2" });
+  const expiredSession = expiredLogin.headers.get("Set-Cookie").split(";")[0];
+  await db.prepare("UPDATE admin_sessions SET expires_at = 1").run();
+  assert.equal((await get("/api/state", expiredSession)).status, 401);
+
+  const limited = { address: "192.0.2.3" };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    assert.equal((await post("/login", { password: "wrong" }, limited)).status, 401);
+  }
+  assert.equal((await post("/login", { password }, limited)).status, 429);
+
+  const rotating = await post("/login", { password }, { address: "192.0.2.4" });
+  const oldSession = rotating.headers.get("Set-Cookie").split(";")[0];
+  assert.equal((await get("/api/state", oldSession)).status, 200);
+  bindings.ADMIN_PASSWORD_HASH = createHash("sha256").update("new-password").digest("hex");
+  await mf.setOptions(options());
+  assert.equal((await get("/api/state", oldSession)).status, 401);
+  delete bindings.ADMIN_PASSWORD_HASH;
+  await mf.setOptions(options());
+  assert.equal((await get("/login")).status, 503);
 });

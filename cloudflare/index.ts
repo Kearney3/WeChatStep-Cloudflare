@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { login, loginRedirect, logout, sessionAuthorized } from "./auth";
 import { credentialKey, decryptPassword, encryptPassword } from "./credentials";
 import { enqueueManual, runScheduled } from "./jobs";
 import { beijingTime, defaultSchedule, gradualHours, maskUser, validSchedule, validUser } from "./model";
@@ -8,13 +9,16 @@ interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   CREDENTIAL_KEY: string;
+  AUTH_MODE: "password" | "access";
+  ADMIN_PASSWORD_HASH?: string;
+  LOGIN_LIMIT?: RateLimit;
   ACCESS_TEAM: string;
   ACCESS_AUD: string;
 }
 
 let verifiers = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
-async function authorized(request: Request, env: Env): Promise<boolean> {
+async function accessAuthorized(request: Request, env: Env): Promise<boolean> {
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || !env.ACCESS_AUD || !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(env.ACCESS_TEAM)) {
     return false;
@@ -205,7 +209,7 @@ async function importAccounts(env: Env, body: Record<string, unknown>) {
   return json({ ok: true, msg: `已导入 ${imported} 个账号，跳过 ${accounts.length - imported} 个已有账号` });
 }
 
-async function state(db: D1Database) {
+async function state(db: D1Database, authMode: Env["AUTH_MODE"]) {
   const [settings, accounts, jobs] = await db.batch<Record<string, unknown>>([
     db.prepare("SELECT default_schedule FROM settings WHERE id = 1"),
     db.prepare(`
@@ -236,11 +240,12 @@ async function state(db: D1Database) {
     }),
     gradual_hours: gradualHours,
     queued: true,
+    auth_mode: authMode,
   });
 }
 
 async function routeApi(request: Request, env: Env, url: URL): Promise<Response> {
-  if (request.method === "GET" && url.pathname === "/api/state") return state(env.DB);
+  if (request.method === "GET" && url.pathname === "/api/state") return state(env.DB, env.AUTH_MODE);
   if (request.method !== "POST") return error("请求方式不受支持", 405);
   if (request.headers.get("Origin") !== url.origin) return error("请求来源不匹配", 403);
   if (request.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") {
@@ -298,11 +303,22 @@ async function routeApi(request: Request, env: Env, url: URL): Promise<Response>
 
 export default {
   async fetch(request, env) {
-    if (!await authorized(request, env)) return error("请通过 Cloudflare Access 登录", 403);
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+    const isApi = url.pathname.startsWith("/api/");
     try {
-      return await routeApi(request, env, url);
+      if (env.AUTH_MODE === "password") {
+        if (url.pathname === "/login") return await login(request, env, url);
+        if (url.pathname === "/logout") return await logout(request, env, url);
+        if (url.pathname === "/styles.css" && ["GET", "HEAD"].includes(request.method)) {
+          return await env.ASSETS.fetch(request);
+        }
+        if (!await sessionAuthorized(request, env)) {
+          return isApi ? error("请先登录", 401) : loginRedirect();
+        }
+      } else if (env.AUTH_MODE !== "access" || !await accessAuthorized(request, env)) {
+        return error("请通过 Cloudflare Access 登录", 403);
+      }
+      return isApi ? await routeApi(request, env, url) : await env.ASSETS.fetch(request);
     } catch {
       console.error("WeChatStep API request failed", url.pathname);
       return error("服务处理失败，请检查 Worker 和 D1 配置", 500);
@@ -310,5 +326,8 @@ export default {
   },
   async scheduled(controller, env) {
     await runScheduled(env.DB, env.CREDENTIAL_KEY, controller.scheduledTime);
+    if (env.AUTH_MODE === "password" && new Date(controller.scheduledTime).getUTCMinutes() === 0) {
+      await env.DB.prepare("DELETE FROM admin_sessions WHERE expires_at <= ?").bind(Date.now()).run();
+    }
   },
 } satisfies ExportedHandler<Env>;

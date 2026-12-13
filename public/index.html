@@ -12,7 +12,10 @@
   <header class="top">
     <div class="shell top-inner">
       <div class="identity"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span> WeChatStep</div>
-      <a class="refresh" id="refresh" href="#accounts">刷新</a>
+      <div class="top-actions">
+        <a class="refresh" id="refresh" href="#accounts">刷新</a>
+        <form action="/logout" method="post" id="logout" hidden><button class="refresh" type="submit">退出登录</button></form>
+      </div>
     </div>
   </header>
   <main class="shell">

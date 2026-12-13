@@ -6,8 +6,8 @@ Cloudflare 版使用 Workers、Static Assets、D1 和 Cron Triggers。管理页�
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2FKearney3%2FWeChatStep-Cloudflare)
 
-1. 登录 GitHub 和 Cloudflare，选择用于托管项目的 Cloudflare 账户，确认新仓库及 Worker 名称，然后点部署。保留 Cloudflare 自动填入的 `npx cf build` 和 `npx cf deploy --prebuilt`。首次构建会部署 Worker 并自动创建或绑定 D1。
-2. 在 **Workers & Pages → 你的 Worker → Bindings** 确认 `DB` 绑定指向哪个数据库，在 D1 数据库详情复制 ID。克隆按钮创建的 GitHub 仓库，在仓库根目录应用迁移。使用 Node.js 24 LTS。
+1. 登录 GitHub 和 Cloudflare，确认新仓库及 Worker 名称。保留自动填入的 `npx cf build` 和 `npx cf deploy --prebuilt`。首次构建部署 Worker 并配置 D1 绑定。
+2. 在 **Workers & Pages → 你的 Worker → Bindings** 确认 `DB` 指向的数据库。在 D1 详情复制数据库 ID。克隆按钮创建的 GitHub 仓库，用 Node.js 24 LTS 从仓库根目录执行：
 
    ```sh
    npm ci
@@ -16,59 +16,60 @@ Cloudflare 版使用 Workers、Static Assets、D1 和 Cron Triggers。管理页�
    npx cf d1 migrations apply "$WECHATSTEP_D1_ID"
    ```
 
-   登录身份可访问多个 Cloudflare 账户时，先用 `npx cf auth whoami` 确认账户，再设置 `CLOUDFLARE_ACCOUNT_ID`。
+   登录身份可访问多个 Cloudflare 账户时，通过 `npx cf auth whoami` 确认目标账户，再设置 `CLOUDFLARE_ACCOUNT_ID`。
 
-3. 在终端运行 `openssl rand -base64 32` 生成密钥。在 **Workers & Pages → 你的 Worker → Settings → Variables and Secrets** 新增名为 `CREDENTIAL_KEY` 的 **Secret**。保留密钥备份，恢复数据库时仍需使用同一把密钥。
-4. 在 Worker 的 **Access** 页签开启 Cloudflare Access，保护全部流量。通过 Zero Trust 的 Access 应用策略，只允许指定管理员邮箱登录。在该应用的设置中复制 **Application Audience (AUD) Tag**，并记下团队域名，例如 `your-team.cloudflareaccess.com`。
-5. 在 **Workers & Pages → 你的 Worker → Settings → Build → Build variables and secrets** 添加以下构建变量，并推送一次提交触发重新部署。首次部署后入口可能返回 403，直到 Access 应用和构建变量都配置完毕。
+3. 在 **Workers & Pages → 你的 Worker → Settings → Variables and Secrets** 添加以下两个 **Secret**。两项值均可在本机生成。
 
-   | 构建变量 | 填写内容 |
+   | Secret | 如何生成和使用 |
    | --- | --- |
-   | `WECHATSTEP_D1_ID` | 步骤 2 的 D1 数据库 ID |
-   | `WECHATSTEP_ACCESS_TEAM` | 团队域名，只填域名，不加 `https://` |
-   | `WECHATSTEP_ACCESS_AUD` | 步骤 4 的 Application Audience Tag |
-   | `WECHATSTEP_WORKER_NAME` | 按钮部署时实际创建的 Worker 名称 |
+   | `CREDENTIAL_KEY` | 运行 `openssl rand -base64 32`，复制输出。它用于加密 Zepp Life 密码，恢复 D1 时需要同一份密钥。 |
+   | `ADMIN_PASSWORD_HASH` | 运行 `node scripts/generate-admin-password.mjs`，把输出的 **ADMIN_PASSWORD_HASH** 写入 Secret。把另一行的管理员密码存进密码管理器，登录时输入该密码。 |
 
-   ```sh
-   git commit --allow-empty -m "Configure Cloudflare deployment"
-   git push
-   ```
+4. 打开 Worker 地址，用生成的管理员密码登录，添加账号并点「验证登录」。部署按钮会创建 Worker 和 D1 绑定，数据库迁移和 Secret 需要按上述步骤完成。首次构建遇到 D1 自动创建失败时，可改用命令行部署。
 
-6. 新构建成功后，从 Worker 的地址经 Access 登录。添加已绑定微信的 Zepp Life 账号，先点「验证登录」，保存后点账号行中的「执行」。在「最近执行」及微信运动中确认结果。
-
-部署按钮的首次构建负责创建资源。D1 迁移、运行时 Secret 和 Access 需完成上面的初始化步骤。若首次构建无法自动创建 D1，可使用下面的命令行流程手动创建并绑定。
+建议在 **Settings → Build → Build variables and secrets** 填入当前 `WECHATSTEP_D1_ID` 及 `WECHATSTEP_WORKER_NAME`，以便后续构建明确使用同一个数据库和 Worker。运行时 Secret 继续通过 **Variables and Secrets** 管理。
 
 ## 命令行部署
 
-1. 用 Node.js 24 LTS 安装依赖并登录 Cloudflare。创建 D1 后，从返回数据复制数据库 ID。
+使用 Node.js 24 LTS 安装依赖并登录 Cloudflare。新建 D1 后，从返回数据复制数据库 ID。
 
-   ```sh
-   npm ci
-   npx cf auth login
-   npx cf d1 create --name wechat-step-cloudflare
-   export WECHATSTEP_D1_ID='填入 D1 数据库 ID'
-   npx cf d1 migrations apply "$WECHATSTEP_D1_ID"
-   ```
+```sh
+npm ci
+npx cf auth login
+npx cf d1 create --name wechat-step-cloudflare
+export WECHATSTEP_D1_ID='填入 D1 数据库 ID'
+npx cf d1 migrations apply "$WECHATSTEP_D1_ID"
+```
 
-2. 创建覆盖整个 Worker 地址的 [Cloudflare Access 应用](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)，把访问策略限制到管理员。默认 Worker 名为 `wechat-step-cloudflare`。如需先创建 Worker 再从该 Worker 的 Access 面板开启保护，可以暂时省略下面两个 Access 变量完成首次部署，此时 Worker 会拒绝网页和 API 请求。取得 Access 应用的 Audience Tag 后设置变量并重新部署。
+分别运行 `openssl rand -base64 32` 和 `node scripts/generate-admin-password.mjs`。将加密密钥和管理员密码哈希写入仅自己可读的本地 `.env.worker-secrets` 文件，再部署。
 
-   ```sh
-   export WECHATSTEP_ACCESS_TEAM='你的团队.cloudflareaccess.com'
-   export WECHATSTEP_ACCESS_AUD='填入 Access Application Audience Tag'
-   ```
+```dotenv
+CREDENTIAL_KEY=填入加密密钥
+ADMIN_PASSWORD_HASH=填入管理员密码哈希
+```
 
-   `WECHATSTEP_ACCESS_TEAM` 只填团队域名。使用自定义 Worker 名时，另设 `WECHATSTEP_WORKER_NAME`，并在 Access 和 Workers Builds 中使用同一个名字。启用自定义域名后，也应确保 Access 覆盖整个域名。
+```sh
+export WECHATSTEP_AUTH_MODE=password
+npm run deploy -- --no-provision --secrets-file .env.worker-secrets
+```
 
-3. 生成 32 字节加密密钥，随第一次部署写入 Worker Secret。保管同一份密钥，恢复 D1 后也需要用它解密。下面的命令会拒绝覆盖已有密钥文件。
+自定义 Worker 名称时设置 `WECHATSTEP_WORKER_NAME`。后续部署前先应用 D1 迁移，已有 Secret 可通过 Worker 设置管理。
 
-   ```sh
-   (set -C; umask 077; printf 'CREDENTIAL_KEY=%s\n' "$(openssl rand -base64 32)" > .env.worker-secrets)
-   npm run deploy -- --no-provision --secrets-file .env.worker-secrets
-   ```
+### 管理员会话
 
-   后续部署使用 `npm run deploy -- --no-provision`。如果要补设密钥，可在 Cloudflare 控制台给 Worker 添加名为 `CREDENTIAL_KEY` 的 Secret。密钥变化后，已存账号需要重新保存密码。
+内置登录使用脚本生成的高强度密码，Worker 仅配置其哈希。请使用生成器生成密码，直接把普通口令做 SHA-256 会降低抗猜测能力。会话最长 12 小时，退出时立即撤销当前会话。重新运行生成器并更新 `ADMIN_PASSWORD_HASH` 会使旧密码和旧会话失效。更换管理员密码时继续使用已有的 `CREDENTIAL_KEY`。
 
-4. 从 Access 登录后打开管理页，添加一个已绑定微信的测试账号。点击「执行」后在「最近执行记录」查看处理结果，并在 Zepp Life 和微信运动分别确认同步。
+### Cloudflare Access 模式
+
+需要沿用 Cloudflare Access 时，在 Worker 的 **Access** 页签开启保护并限制管理员邮箱。从 Zero Trust 的应用详情取得 **Application Audience (AUD) Tag**，配合团队域名设置以下构建变量，或者在命令行部署前导出同名环境变量。
+
+| 变量 | 值 |
+| --- | --- |
+| `WECHATSTEP_AUTH_MODE` | `access` |
+| `WECHATSTEP_ACCESS_TEAM` | 团队域名，例如 `your-team.cloudflareaccess.com`，不加 `https://` |
+| `WECHATSTEP_ACCESS_AUD` | Access 应用的 Audience Tag |
+
+已配置 Access 变量的旧实例会自动沿用 Access 模式。新实例默认使用内置密码模式。两种模式都需要 `CREDENTIAL_KEY`。 [Cloudflare Access 配置](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
 
 ## 导入旧版数据
 
@@ -76,7 +77,7 @@ Cloudflare 版使用 Workers、Static Assets、D1 和 Cron Triggers。管理页�
 
 ## GitHub 自动部署
 
-把 fork 接到 [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)。构建根目录用仓库根目录，部署命令用 `npm run deploy -- --no-provision`。在构建变量中配置 `WECHATSTEP_D1_ID`、`WECHATSTEP_ACCESS_TEAM`、`WECHATSTEP_ACCESS_AUD`，自定义名称时同时设置 `WECHATSTEP_WORKER_NAME`。D1 迁移在首次部署前从 CLI 应用，`CREDENTIAL_KEY` 配置在 Worker 的运行时 Secret 中。
+把 fork 接到 [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)。构建根目录用仓库根目录，部署命令用 `npm run deploy -- --no-provision`。在构建变量中配置 `WECHATSTEP_D1_ID`，自定义名称时同时设置 `WECHATSTEP_WORKER_NAME`。使用 Access 时添加对应的构建变量。首次部署和以后拉取新迁移时，从 CLI 应用 D1 迁移。按所选登录方式设置 Worker 的运行时 Secret。
 
 ## 执行与验证
 

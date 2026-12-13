@@ -29,6 +29,7 @@ async function api(path, body) {
   }).catch(() => {
     throw new Error("无法连接管理端。请检查网络或刷新页面重新登录。");
   });
+  if (response.status === 401) location.replace("/login");
   const data = await response.json().catch(() => null);
   if (!response.ok || data?.ok === false || !data) {
     throw new Error(data?.msg ?? "请求失败，请稍后重试。");
@@ -130,6 +131,7 @@ function refresh(explicit = false) {
         $("default-schedule").value = next.settings.default_schedule;
       }
       state = next;
+      $("logout").hidden = state.auth_mode !== "password";
       const enabled = state.accounts.filter(account => account.enabled).length;
       $("total-count").textContent = formatNumber.format(state.accounts.length);
       $("enabled-count").textContent = formatNumber.format(enabled);

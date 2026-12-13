@@ -29,6 +29,8 @@ button:disabled { cursor: default; opacity: .56; }
 .mark i { width: 4px; height: 5px; background: currentColor; border-radius: 1px; }
 .mark i:nth-child(2) { height: 10px; }
 .mark i:nth-child(3) { height: 16px; }
+.top-actions { display: flex; align-items: center; gap: .25rem; }
+.top-actions button { border: 0; background: transparent; font: inherit; }
 .refresh { color: #d2e8e2; padding: .5rem .65rem; border-radius: 5px; text-decoration: none; }
 .refresh:hover { background: #21423d; }
 main { padding-block: clamp(1.6rem, 4vw, 3rem) 3rem; }
@@ -119,3 +121,8 @@ dialog::backdrop { background: #092a26a1; }
   .history-item { grid-template-columns: minmax(0, 1fr) auto; }
   .history-item time { grid-column: 1 / -1; }
 }
+
+.login-main { max-width: 480px; }
+.login-main h1 { font-size: 1.3rem; }
+.login-form { display: grid; padding: 1.2rem; gap: .8rem; }
+.login-form .notice { margin-bottom: 0; }
